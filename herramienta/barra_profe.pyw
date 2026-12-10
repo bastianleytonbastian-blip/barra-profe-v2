@@ -8391,7 +8391,8 @@ class Barra(RAIZ_TK):
 
 
 def asegurar_botones() -> list[str]:
-    """Suma a los botones propios del docente los de fábrica que le falten («Planificar», «Días sin clases»…).
+    """Suma a los botones propios del docente los de fábrica que le falten («Planificar», «Días sin clases»…) y pone
+    al día los que quedaron de versiones viejas (como «Asignar lo pendiente» con 60 días fijos).
 
     Lo hace también instalar.py al actualizar, pero si ese paso no terminó (por ejemplo, pip sin internet en la red del
     colegio) el botón nunca aparecía. Un botón que el docente ocultó sigue en su archivo y no se toca. Devuelve los
@@ -8403,11 +8404,14 @@ def asegurar_botones() -> list[str]:
         import instalar
         instalar.planificador_en_botones()
         agregados = instalar.botones_nuevos_en_propios()
+        corregidos = instalar.botones_corregidos_en_propios()      # p. ej. el «Asignar lo pendiente» de 60 días fijos
     except Exception:  # noqa: BLE001  (si algo falla, la barra abre igual con los botones que tenga)
         registrar("no se pudieron revisar los botones de fábrica", traceback.format_exc())
         return []
     if agregados:
         registrar(f"botones agregados: {', '.join(agregados)}")
+    if corregidos:
+        registrar(f"botones puestos al día: {', '.join(corregidos)}")
     return agregados
 
 

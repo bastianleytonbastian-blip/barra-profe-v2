@@ -285,10 +285,26 @@ def meses_fijos(opciones) -> bool:
             and all(isinstance(o, dict) and re.fullmatch(r"\d{2}/\d{4}", str(o.get("valor", ""))) for o in opciones))
 
 
+def pendiente_viejo(boton: dict) -> bool:
+    """¿Es el «Asignar lo pendiente» de antes de la 2.3.0? Revisaba siempre los últimos 60 días (≈ los dos meses más
+    recientes), sin dejar elegir los meses."""
+    return (boton.get("tipo") == "webclass-confirmar"
+            and re.fullmatch(r"asignar --hoy --dias-atras \d+", str(boton.get("destino", "")).strip()) is not None)
+
+
+def boton_de_plantilla(nombre: str) -> dict | None:
+    try:
+        modelo, _ = leer_botones(os.path.join(CARPETA, "herramientas.json"))
+    except (OSError, ValueError):
+        return None
+    return next((dict(b) for b in modelo if b.get("nombre") == nombre), None)
+
+
 def botones_corregidos_en_propios(personal: str | None = None) -> list[str]:
     """Lleva a la copia personal de herramientas.json los arreglos de la plantilla, sin pisar lo que el docente cambió:
-    los meses de «Completar mes atrasado» pasan a calcularse solos (antes eran fijos de 2026) y los textos sin tildes o
-    desactualizados se corrigen. Devuelve los nombres de los botones que cambiaron."""
+    los meses de «Completar mes atrasado» pasan a calcularse solos (antes eran fijos de 2026), el «Asignar lo pendiente»
+    de antes (últimos 60 días fijos) pasa a dejar elegir los meses, y los textos sin tildes o desactualizados se
+    corrigen. Devuelve los nombres de los botones que cambiaron."""
     propio = os.path.join(personal or rutas.PERSONAL, "herramientas.json")
     if not os.path.isfile(propio):
         return []
@@ -297,8 +313,13 @@ def botones_corregidos_en_propios(personal: str | None = None) -> list[str]:
     except (OSError, ValueError):
         return []
     cambiados = []
+    pendiente = None
     for b in botones:
         antes = dict(b)
+        if pendiente_viejo(b):
+            pendiente = pendiente or boton_de_plantilla("Asignar lo pendiente")
+            if pendiente:      # lo de la plantilla, pero con el nombre, el ícono y el grupo del docente (y si lo ocultó)
+                b.update({k: v for k, v in pendiente.items() if k not in ("nombre", "icono", "grupo", "oculto")})
         if b.get("tipo") == "preguntar" and "--mes {valor}" in str(b.get("destino", "")) and meses_fijos(b.get("opciones")):
             b["opciones"] = "meses"
         for campo, viejo, nuevo in TEXTOS_CORREGIDOS:

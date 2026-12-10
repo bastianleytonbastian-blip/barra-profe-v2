@@ -204,6 +204,26 @@ class BotonesCorregidos(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "herramientas.json.antes-de-actualizar")))
         self.assertEqual(en_silencio(instalar.botones_corregidos_en_propios, personal=self.tmp), [], "es idempotente")
 
+    def test_asignar_lo_pendiente_de_antes_pasa_a_elegir_los_meses(self):
+        """Hasta la 2.3.0 revisaba siempre los últimos 60 días, sin dejar elegir meses; las actualizaciones no lo
+        cambiaban porque solo sumaban botones nuevos."""
+        viejo = {"grupo": "Mis cosas", "nombre": "Lo pendiente", "icono": "🗂️", "tipo": "webclass-confirmar",
+                 "destino": "asignar --hoy --dias-atras 60", "oculto": True,
+                 "confirmar": "Esto revisa las clases de los ULTIMOS 2 MESES y asigna...",
+                 "ayuda": "Asigna de una vez todo lo pendiente de los ultimos 2 meses", "vista_previa": "simular"}
+        asignar = {"grupo": "Webclass", "nombre": "Asignar clases", "icono": "📌", "tipo": "webclass",
+                   "destino": "asignar --hoy --dias-atras 7", "ayuda": "x", "vista_previa": "simular"}
+        escribir_personal(self.tmp, [dict(asignar), viejo])
+        self.assertEqual(en_silencio(instalar.botones_corregidos_en_propios, personal=self.tmp), ["Lo pendiente"])
+        botones = leer_personal(self.tmp)[0]
+        self.assertEqual(botones[0], asignar, "«Asignar clases» (7 días) no se toca")
+        with open(os.path.join(comun.HERRAMIENTA, "herramientas.json"), encoding="utf-8-sig") as f:
+            modelo = next(b for b in json.load(f) if b.get("nombre") == "Asignar lo pendiente")
+        self.assertEqual(botones[1], {**modelo, "grupo": "Mis cosas", "nombre": "Lo pendiente", "icono": "🗂️",
+                                      "oculto": True})
+        self.assertEqual((botones[1]["tipo"], botones[1]["selector"]), ("periodos", "meses"))
+        self.assertEqual(en_silencio(instalar.botones_corregidos_en_propios, personal=self.tmp), [], "es idempotente")
+
     def test_respeta_lo_que_el_docente_cambio(self):
         propio = dict(MES_ATRASADO_VIEJO, ayuda="Mi ayuda", opciones=[{"texto": "Marzo", "valor": "marzo"}])
         escribir_personal(self.tmp, [propio])

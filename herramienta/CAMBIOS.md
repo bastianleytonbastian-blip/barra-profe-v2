@@ -3,6 +3,12 @@
 Regla: cada cambio que se reparta sube el número de `VERSION` y agrega una línea aquí.
 Formato del número: MAYOR.MENOR.PARCHE (MAYOR: cambia cómo se usa · MENOR: función nueva · PARCHE: arreglo).
 
+## 2.13.2
+- Arreglo: en las barras instaladas antes de octubre, «Asignar lo pendiente» seguía siendo el botón de antes: revisaba
+  siempre los últimos 60 días (los dos meses más recientes) y no dejaba elegir los meses. Las actualizaciones no lo
+  cambiaban porque solo suman botones nuevos. Ahora queda como el actual (marcas los meses y luego eliges las clases),
+  con el nombre, el ícono y el grupo que tenía. Se revisa también al abrir la barra, por si la actualización no terminó.
+
 ## 2.13.1
 - Arreglo: con dos cuentas en WebClass (profesora y antigua alumna) el libro de clases devolvía al sistema antiguo
   («el libro nuevo no tomó la sesión»). WebClass cambió cómo se entra al libro: ahora pide una firma que le dice cuál de
