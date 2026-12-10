@@ -98,9 +98,9 @@ def avance(encuesta: dict, borrador: dict) -> str:
 
 
 # ------------------------------------------------------------------ informe
-def nombre_de_archivo(alumna: dict) -> str:
+def nombre_de_archivo(alumna: dict, extension: str = ".docx") -> str:
     limpio = re.sub(r'[<>:"/\\|?*]+', "", alumna["nombre"]).strip() or alumna["id"]
-    return f"{int(alumna.get('numero') or 0):02d} {limpio}.docx"
+    return f"{int(alumna.get('numero') or 0):02d} {limpio}{extension}"
 
 
 def carpeta_de_informes(documentos: str, encuesta: dict) -> str:

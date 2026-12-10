@@ -396,6 +396,40 @@ EXTENSIONES_RECURSOS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx
                         ".jpg", ".jpeg", ".png", ".mp3", ".wav", ".mp4")
 
 
+# Más clases con la misma fecha que bloques caben en un día de colegio: no son clases de ese día, sino clases
+# «guardadas» en esa fecha. El 02/12/2026 una corrida asignó así 114 clases fechadas el 01/12.
+LIMITE_CLASES_POR_DIA = 10
+
+
+def dias_con_muchas_clases(fechas, limite: int = LIMITE_CLASES_POR_DIA) -> list[tuple[str, int]]:
+    """[(fecha, cuántas)] de las fechas que se repiten más de `limite` veces, de la que más tiene a la que menos."""
+    cuenta: dict[str, int] = {}
+    for fecha in fechas:
+        if fecha:
+            cuenta[fecha] = cuenta.get(fecha, 0) + 1
+    return sorted(((f, n) for f, n in cuenta.items() if n > limite), key=lambda x: (-x[1], x[0]))
+
+
+def texto_muchas_clases(muchas: list[tuple[str, int]]) -> str:
+    """«112 clases con fecha 01/12/2026 y 14 con fecha 02/12/2026»."""
+    partes = [f"{n} clases con fecha {f}" if i == 0 else f"{n} con fecha {f}" for i, (f, n) in enumerate(muchas)]
+    return ", ".join(partes[:-1]) + (" y " if len(partes) > 1 else "") + partes[-1] if partes else ""
+
+
+def muchas_clases_en_previa(items: list[dict], claves: list[str] | None = None) -> list[tuple[str, int]]:
+    """Las fechas con demasiadas clases entre los ítems de «Asignar» (todos, o solo los marcados en `claves`)."""
+    elegidas = None if claves is None else set(claves)
+    fechas = []
+    for item in items:
+        dia = (item.get("sin_clase") or {}).get("dia")
+        if dia and (elegidas is None or item["clave"] in elegidas):
+            try:
+                fechas.append(datetime.date.fromisoformat(dia).strftime("%d/%m/%Y"))
+            except ValueError:
+                continue
+    return dias_con_muchas_clases(fechas)
+
+
 def _item(clave: str, titulo: str, grupo: str = "", detalle: str = "", sin_clase: dict | None = None) -> dict:
     """Un ítem con casilla. `sin_clase` ({campo, clave, dia, titulo}) permite marcarlo «no hubo clase» desde la lista."""
     dato = {"clave": clave, "titulo": titulo, "grupo": grupo, "detalle": detalle}
@@ -1339,6 +1373,40 @@ def periodos_de_revision(hoy: datetime.date | None = None) -> list[dict]:
     return periodos
 
 
+_SEPARA_RANGO = re.compile(r"\s+(?:al|a|hasta)\s+|\s*[–—]\s*|\s+-\s+", re.IGNORECASE)
+
+
+def dias_escritos(texto: str, hoy: datetime.date | None = None) -> list[datetime.date]:
+    """Días hábiles de lo escrito: «06/10», «03/11 al 17/11» o varios separados por coma.
+
+    Un día suelto tiene que ser hábil y ya pasado (si no, ValueError); en un rango se
+    toman solo sus días hábiles hasta hoy.
+    """
+    hoy = hoy or datetime.date.today()
+    dias: set[datetime.date] = set()
+    for parte in re.split(r"[,;]", texto or ""):
+        if not parte.strip():
+            continue
+        extremos = _SEPARA_RANGO.split(parte.strip())
+        if len(extremos) == 2:
+            desde, hasta = parsear_fecha(extremos[0], hoy), parsear_fecha(extremos[1], hoy)
+            if desde > hasta:
+                raise ValueError("En el rango, la primera fecha va antes que la segunda.")
+            if desde > hoy:
+                raise ValueError("Ese rango todavía no llega: elige días que ya pasaron.")
+            dias.update(dias_habiles(desde, min(hasta, hoy)))
+            continue
+        if len(extremos) > 2:
+            raise ValueError("Escribe el rango así: 03/11 al 17/11.")
+        dia = parsear_fecha(parte, hoy)
+        if dia > hoy:
+            raise ValueError("Esa fecha todavía no llega: elige un día que ya pasó.")
+        if dia.weekday() >= 5:
+            raise ValueError("Ese día es fin de semana: no hay clases.")
+        dias.add(dia)
+    return sorted(dias)
+
+
 def dias_de_periodos(claves: list[str], hoy: datetime.date | None = None,
                      fecha_texto: str = "") -> list[datetime.date]:
     """Une los días de los períodos marcados (y de una fecha escrita), sin repetir y en orden.
@@ -1351,12 +1419,7 @@ def dias_de_periodos(claves: list[str], hoy: datetime.date | None = None,
     for clave in claves:
         dias.update(por_clave.get(clave, []))
     if fecha_texto.strip():
-        dia = parsear_fecha(fecha_texto, hoy)
-        if dia > hoy:
-            raise ValueError("Esa fecha todavía no llega: elige un día que ya pasó.")
-        if dia.weekday() >= 5:
-            raise ValueError("Ese día es fin de semana: no hay clases.")
-        dias.add(dia)
+        dias.update(dias_escritos(fecha_texto, hoy))
     if not dias:
         raise ValueError("Marca al menos un período con días hábiles.")
     if len(dias) > MAX_DIAS_DIAGNOSTICO:

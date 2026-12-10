@@ -595,7 +595,7 @@ def _generar_plan(d, adjuntos, guia, perfil, clave, al_avanzar=None):
     resultado = planificador.generar(
         perfil, d["asignatura"], d["curso"], d.get("tema", ""), d.get("indicaciones", ""), int(d.get("duracion") or 90),
         actividad_extra=d.get("actividad_extra"), link_canva=d.get("canva", ""), url_video=d.get("video", ""),
-        archivos=adjuntos, guia_pie=guia, al_avanzar=al_avanzar)
+        archivos=adjuntos, guia_pie=guia, al_avanzar=al_avanzar, tipo_sesion=d.get("tipo_sesion", "normal"))
     # El material original queda guardado: es el que se sube a WebClass como recurso y se asigna a la clase
     resultado["material_id"], resultado["archivos_material"], resultado["guia_pie"] = guardar_material(adjuntos, guia, clave)
     return resultado

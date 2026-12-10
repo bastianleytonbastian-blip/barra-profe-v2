@@ -1202,6 +1202,61 @@ class VentanaBarra(unittest.TestCase):
         self.assertIn("Continuar", texto)
         previa.destroy()
 
+    def _previa_asignar(self, cuantas=12):
+        continuados = []
+        boton = {"nombre": "Asignar clases", "tipo": "webclass", "destino": "asignar --hoy --dias-atras 7",
+                 "vista_previa": "simular"}
+        previa = self.mod["VistaPrevia"](self.barra, dict(boton), lambda c, t: continuados.append((c, t)))
+        self._esperar(lambda: not previa._cargando)
+        items = [{"clave": f"c{n}", "titulo": f"5BA · Clase {n}", "grupo": "5BA", "detalle": "42 alumnas",
+                  "sin_clase": {"campo": "clases", "clave": f"c{n}", "dia": "2026-12-01", "titulo": "x"}}
+                 for n in range(cuantas)]
+        previa._mostrar({"titulo": "Asignar clases", "puntos": [], "items": items, "hay_trabajo": True, "aviso": ""})
+        return previa, continuados
+
+    def test_asignar_muchas_clases_de_un_dia_avisa_y_pide_confirmacion(self):
+        self.mod["comando_webclass"] = lambda *a, **k: [sys.executable, "-c", "pass"]
+        previa, continuados = self._previa_asignar()
+        self.assertIn("Ojo: 12 clases con fecha 01/12/2026", previa.aviso.cget("text"))
+        preguntas = []
+        with mock.patch.object(self.mod["messagebox"], "askyesno", lambda *a, **k: preguntas.append(a) or False):
+            previa._continuar()
+        self.assertEqual(continuados, [], "con «No» no se asigna nada")
+        self.assertTrue(previa.winfo_exists())
+        self.assertIn("12 clases con fecha 01/12/2026", preguntas[0][1])
+        with mock.patch.object(self.mod["messagebox"], "askyesno", lambda *a, **k: True):
+            previa._continuar()
+        self.assertEqual(len(continuados), 1)
+        self.assertTrue(previa.herramienta["_confirmar_muchas"])
+
+    def test_desmarcando_hasta_un_dia_normal_no_pregunta(self):
+        previa, continuados = self._previa_asignar()
+        previa.lista.fijar("c0", False)
+        previa.lista.fijar("c1", False)
+        with mock.patch.object(self.mod["messagebox"], "askyesno", lambda *a, **k: self.fail("no debía preguntar")):
+            previa._continuar()
+        self.assertEqual(len(continuados), 1)
+
+    def test_un_dia_normal_no_avisa(self):
+        previa, _continuados = self._previa_asignar(cuantas=4)
+        self.assertNotIn("Ojo", previa.aviso.cget("text"))
+        previa.destroy()
+
+    def test_la_confirmacion_llega_a_la_corrida_y_no_queda_en_el_boton(self):
+        pedidos = []
+        self.mod["comando_webclass"] = lambda *a, **k: pedidos.append(a) or [sys.executable, "-c", "pass"]
+        boton = {"nombre": "Asignar clases", "tipo": "webclass", "destino": "asignar --hoy", "vista_previa": "simular"}
+        self.mod["abrir"](boton, self.barra)
+        previa = [w for w in self.barra.winfo_children() if isinstance(w, self.mod["VistaPrevia"])][0]
+        self._esperar(lambda: not previa._cargando)
+        previa.herramienta["_confirmar_muchas"] = True        # lo que hace «Sí» en la pregunta
+        previa._continuar()
+        self.assertIn("--confirmar-muchas", pedidos[-1])
+        self.assertNotIn("_confirmar_muchas", boton, "la próxima corrida vuelve a preguntar")
+        for w in self.barra.winfo_children():
+            if isinstance(w, self.mod["Consola"]):
+                w.destroy()
+
     def test_abrir_pide_confirmacion_antes_de_ejecutar(self):
         import tempfile
         vacio = tempfile.mkdtemp()
@@ -2297,6 +2352,7 @@ class VentanaBarra(unittest.TestCase):
         v = self._ventana_personalidad()
         abiertos = []
         self.enterContext(mock.patch.object(os, "startfile", lambda r: abiertos.append(r), create=True))
+        v.formato.set("Word (editable)")
         v._elegir("901", "1506")
         v._informes(todas=True)
         self._esperar(lambda: "✓" in v.estado.cget("text"))
@@ -2308,6 +2364,37 @@ class VentanaBarra(unittest.TestCase):
         v._informes(todas=False)
         self._esperar(lambda: "✓ 1 informe " in v.estado.cget("text"))
         self.assertTrue(abiertos[-1].endswith("01 Aravena Perez Ana.docx"))
+        v.destroy()
+
+    def test_personalidad_pdf_de_webclass_por_alumna(self):
+        v = self._ventana_personalidad()
+        self.assertEqual(v.formato.get(), "PDF de WebClass", "por defecto, el informe oficial")
+        abiertos, pedidos = [], []
+        self.enterContext(mock.patch.object(os, "startfile", lambda r: abiertos.append(r), create=True))
+        carpeta = os.path.join(self.carpeta, "Documents", "Informes de personalidad", "5BA Segundo Semestre 2026")
+
+        def comando(*a, **_k):
+            pedidos.append(a)
+            item = json.dumps({"clave": "101", "estado": "hecho", "titulo": "01.pdf", "grupo": "5BA", "que": "informe",
+                               "detalle": os.path.join(carpeta, "01 Aravena Perez Ana.pdf"), "motivo": ""})
+            return [sys.executable, "-c", f"print('##ITEM ' + {item!r})"]
+        self.enterContext(mock.patch.dict(self.mod, {"comando_webclass": comando}))
+        v._elegir("901", "1506")
+        v._informes(todas=False)
+        self.assertIn("Primero «Guardar en WebClass»", v.estado.cget("text"), "un PDF desactualizado no sirve")
+        self.assertEqual(pedidos, [])
+        v._elegir("901", "1503")                       # de vuelta a lo de WebClass: ya no hay nada pendiente
+        v._informes(todas=False)
+        self._esperar(lambda: "✓" in v.estado.cget("text"))
+        self.assertEqual(pedidos[0][:2], ("personalidad", "--pdf"))
+        with open(pedidos[0][2], encoding="utf-8") as f:
+            pedido = json.load(f)
+        self.assertEqual((pedido["curso_id"], pedido["periodo"], pedido["carpeta"]), ("237559", "2", carpeta))
+        self.assertEqual(pedido["alumnas"], [{"id": "101", "archivo": "01 Aravena Perez Ana.pdf"}])
+        self.assertTrue(abiertos[-1].endswith("01 Aravena Perez Ana.pdf"))
+        v.formato.set("Word (editable)")
+        v.formato.event_generate("<<ComboboxSelected>>")
+        self.assertEqual(self.mod["leer_preferencias"]()["personalidad_formato"], "Word (editable)")
         v.destroy()
 
     def test_personalidad_dice_si_no_pudo_leer(self):

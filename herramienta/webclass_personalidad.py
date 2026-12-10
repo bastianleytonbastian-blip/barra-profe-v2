@@ -8,6 +8,7 @@ en la barra, y al guardar se escribe solo lo que cambió.
   personalidad --curso 5BA [--periodo 2] --salida p.json      lee la encuesta y las observaciones (solo lectura)
   personalidad --datos cambios.json --simular                 muestra qué se guardaría, sin escribir
   personalidad --datos cambios.json [--seleccion s.json]      guarda (solo las alumnas marcadas) y lo comprueba
+  personalidad --pdf pedido.json                              baja el informe oficial en PDF de cada alumna (solo lectura)
 
 p.json (lo lee la barra):
   {"curso": "5BA", "curso_id": "237559", "periodo": "2", "periodo_nombre": "Segundo Semestre",
@@ -15,6 +16,7 @@ p.json (lo lee la barra):
    "calificadores": [{"id": "1503", "sigla": "D", "nombre": "Desarrollo"}, ...],
    "areas": [{"nombre": "AUTOFORMACIÓN PERSONAL", "conductas": [{"id": "1095767", "numero": 1, "nombre": "..."}]}],
    "alumnas": [{"id": "1234567", "numero": 1, "nombre": "...", "valores": {"1095767": "1503"}, "observacion": "..."}]}
+pedido.json (lo escribe la barra): {"curso", "curso_id", "periodo", "carpeta", "alumnas": [{"id", "archivo"}]}
 cambios.json (lo escribe la barra):
   {"curso", "curso_id", "periodo", "alumnas": [{"id", "nombre", "valores": {conducta: calificador},
    "observacion": "texto" o null si no cambia}]}
@@ -27,6 +29,7 @@ import base64
 import datetime
 import html
 import json
+import os
 import re
 import sys
 
@@ -226,6 +229,36 @@ def leer_observacion(s, alumna: str, periodo: str) -> dict:
     return parsear_observacion(pedir(s, "controlador.php", {"caso": 8, "accion": 8, "periodo": periodo, "alumno": alumna}))
 
 
+def bajar_informe(s, curso_id: str, alumna: str, periodo: str) -> bytes:
+    """El informe oficial de una alumna (Informes > Personalidad > Informe de personalidad, botón PDF). Solo lectura."""
+    b64 = lambda x: base64.b64encode(str(x).encode()).decode()          # noqa: E731
+    r = s.get(CARPETA + "pdf/grilla_informepersonalidad.php", params={"c": b64(curso_id), "a": b64(alumna),
+                                                                      "p": b64(periodo)}, headers=w.HEADERS, timeout=180)
+    r.raise_for_status()
+    if not r.content.startswith(b"%PDF"):
+        raise ValueError("WebClass no entregó el PDF del informe.")
+    return r.content
+
+
+def informes_pdf(perfil_nombre: str, pedido: dict) -> None:
+    """Baja el PDF de WebClass de cada alumna pedida a `pedido["carpeta"]`. Muestra lo GUARDADO en WebClass."""
+    curso, alumnas = pedido["curso"], pedido["alumnas"]
+    s, _perfil, _filtros = abrir_sesion(perfil_nombre, pedido["curso_id"])
+    s.get(CARPETA + "informe.php", headers=w.HEADERS, timeout=60)        # como el navegador antes de pedir el PDF
+    os.makedirs(pedido["carpeta"], exist_ok=True)
+    for n, alumna in enumerate(alumnas, 1):
+        print(f"##PROGRESO {n - 1}/{len(alumnas)} {curso}", flush=True)
+        ruta = os.path.join(pedido["carpeta"], alumna["archivo"])
+        try:
+            with open(ruta, "wb") as f:
+                f.write(bajar_informe(s, pedido["curso_id"], alumna["id"], str(pedido["periodo"])))
+        except Exception as exc:  # noqa: BLE001
+            w.item(alumna["id"], "error", alumna["archivo"], curso, "informe", motivo=str(exc)[:120])
+            continue
+        w.item(alumna["id"], "hecho", alumna["archivo"], curso, "informe", ruta)
+    print(f"##PROGRESO {len(alumnas)}/{len(alumnas)} {curso}", flush=True)
+
+
 def leer(perfil_nombre: str, curso: str, periodo: str | None) -> dict:
     """Todo lo de un curso y periodo, para responderlo en la barra (solo lectura)."""
     s, perfil, filtros = abrir_sesion(perfil_nombre, w.PERFILES[perfil_nombre].get("curso_ids", {}).get(curso, ""))
@@ -316,7 +349,12 @@ def main() -> None:
     p.add_argument("--datos", metavar="cambios.json", help="Lo que se guarda.")
     p.add_argument("--simular", action="store_true", help="Muestra qué se guardaría.")
     p.add_argument("--seleccion", metavar="ARCHIVO.json", help="Solo las alumnas marcadas.")
+    p.add_argument("--pdf", metavar="pedido.json", help="Baja el informe oficial en PDF de esas alumnas.")
     args = p.parse_args()
+    if args.pdf:
+        with open(args.pdf, encoding="utf-8") as f:
+            informes_pdf(args.perfil, json.load(f))
+        return
     if args.datos:
         with open(args.datos, encoding="utf-8") as f:
             datos = json.load(f)

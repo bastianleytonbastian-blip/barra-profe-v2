@@ -3,6 +3,28 @@
 Regla: cada cambio que se reparta sube el número de `VERSION` y agrega una línea aquí.
 Requiere Barra Profe 2.6.0 o más nueva (`BARRA_MINIMA` en `nucleo/version.py`).
 
+## 1.6.3
+- Un PDF dañado o descargado a medias ya no bota la planificación con «Stream has ended unexpectedly»: se intenta leer
+  con PyMuPDF (que lo repara) y se avisa que puede faltar el final; si ni así se puede, se genera sin ese archivo y se avisa.
+
+## 1.6.2
+- Cuando las indicaciones dicen cómo debe ser el cierre, la IA recibe solo eso (antes también la forma predeterminada, y
+  los modelos pequeños mezclaban ambas: autoevaluación + 3 preguntas aunque se pidiera una sola pregunta).
+- Se reconocen también «al final de la clase…», «para terminar…», «al término de la sesión…».
+- La planificación guarda las indicaciones con que se generó (quedan en el historial).
+
+## 1.6.1
+- Si en «Indicaciones propias» dices cómo debe ser el cierre (por ejemplo «La parte del cierre debe ser instrucciones para la
+  próxima clase»), el cierre lo cumple al pie de la letra, en cualquier tipo de clase. Antes esas indicaciones no llegaban
+  al cierre, que siempre salía con la forma predeterminada (avance, autoevaluación y preguntas).
+
+## 1.6.0
+- «Tipo de clase» al planificar: **Clase normal** (como siempre), **Clase de trabajo** (presentación del trabajo y sus
+  criterios de evaluación, etapas guiadas por el docente y cierre que revisa el avance con la pauta; «Actividad:» es el
+  trabajo mismo) y **Clase de prueba** (objetivo de la prueba, reglamento de evaluación, resolución de dudas, entrega,
+  aplicación y retiro, y cierre de metacognición).
+- Mi perfil → «Normas del reglamento de evaluación»: lo que se recuerda en las clases de prueba (vacío = normas generales).
+
 ## 1.5.2
 - Si al tocar «Planificar» queda corriendo un planificador de otra versión (de antes de actualizar la barra, con el código
   viejo), se cierra solo y se abre el nuevo. Así las novedades —como las claves de IA del colegio— valen al tiro.

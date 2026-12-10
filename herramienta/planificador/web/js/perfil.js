@@ -62,6 +62,9 @@ export async function montarPerfil(cont) {
           <span class="ayuda">Un lema o saludo institucional al comienzo de cada clase.</span></div>
         <div class="campo ancho"><label for="f-enfoque">Enfoque pedagógico que debe seguir la IA <span class="ayuda">(opcional)</span></label>
           <textarea id="f-enfoque" placeholder="Si lo dejas vacío, se usa un enfoque estándar según la asignatura.">${esc(p.enfoque_pedagogico)}</textarea></div>
+        <div class="campo ancho"><label for="f-normas">Normas del reglamento de evaluación <span class="ayuda">(para las clases de prueba)</span></label>
+          <textarea id="f-normas" placeholder="Ej: escala de 2,0 a 7,0 con 60% de exigencia; ante copia se suspende la prueba y se cita al apoderado…">${esc(p.normas_evaluacion || "")}</textarea>
+          <span class="ayuda">En una «Clase de prueba» el Inicio recuerda estas normas. Si lo dejas vacío, se usan normas generales.</span></div>
         <div class="campo ancho"><span class="etiqueta">Asignaturas que enseñas</span>
           <span class="ayuda">Solo estas aparecen al planificar. Si no marcas ninguna, aparecen todas.</span>
           <div class="lista-scroll">${todas.map((a) => `<label class="casilla"><input type="checkbox" data-asig="${esc(a)}" ${p.asignaturas.includes(a) ? "checked" : ""}><span>${esc(a)}</span></label>`).join("") || '<p class="vacio">Descarga el currículo para ver las asignaturas.</p>'}</div></div>
@@ -137,6 +140,7 @@ export async function montarPerfil(cont) {
       tratamiento_docente: $("#f-trat").value.trim() || "el profesor", contexto_colegio: $("#f-contexto").value.trim(),
       voz: $("input[name=f-voz]:checked")?.value || "neutra", duracion_defecto: Number($("#f-dur").value) || 90,
       apertura_fija: $("#f-apertura").value.trim(), enfoque_pedagogico: $("#f-enfoque").value.trim(),
+      normas_evaluacion: $("#f-normas").value.trim(),
       ...($("#f-barra") ? { ruta_barra: $("#f-barra").value.trim().replace(/^"|"$/g, "") } : {}),
       asignaturas: $$("[data-asig]:checked").map((i) => i.dataset.asig),
       actividades_extra: $$("[data-extra]").map(leer),

@@ -494,6 +494,27 @@ class ObservacionLista(unittest.TestCase):
         self.assertEqual(len(malos), 1)
 
 
+class MuchasClasesEnUnDia(unittest.TestCase):
+    """El 02/12/2026 una corrida asignó 114 clases fechadas el 01/12: estaban «guardadas» en esa fecha."""
+
+    def test_solo_las_fechas_que_pasan_el_limite(self):
+        fechas = ["01/12/2026"] * 11 + ["02/12/2026"] * 10 + ["03/12/2026"] * 3 + [None, ""]
+        self.assertEqual(u.dias_con_muchas_clases(fechas), [("01/12/2026", 11)])
+        self.assertEqual(u.dias_con_muchas_clases(["01/12/2026"] * 3, limite=2), [("01/12/2026", 3)])
+
+    def test_texto(self):
+        self.assertEqual(u.texto_muchas_clases([("01/12/2026", 112)]), "112 clases con fecha 01/12/2026")
+        self.assertEqual(u.texto_muchas_clases([("01/12/2026", 112), ("24/12/2026", 14), ("31/12/2026", 12)]),
+                         "112 clases con fecha 01/12/2026, 14 con fecha 24/12/2026 y 12 con fecha 31/12/2026")
+        self.assertEqual(u.texto_muchas_clases([]), "")
+
+    def test_en_la_vista_previa_cuenta_las_marcadas(self):
+        items = [{"clave": f"c{n}", "sin_clase": {"dia": "2026-12-01"}} for n in range(12)]
+        items += [{"clave": "x", "sin_clase": {"dia": "no es fecha"}}, {"clave": "y"}]
+        self.assertEqual(u.muchas_clases_en_previa(items), [("01/12/2026", 12)])
+        self.assertEqual(u.muchas_clases_en_previa(items, [f"c{n}" for n in range(10)]), [])
+
+
 class AvisosDeObservaciones(unittest.TestCase):
     NUEVA = {"id": "obs-1", "curso": "5BA", "tipo": "Negativa", "alumnas": ["Ana Rios"], "profesor": "Luz Soto",
              "texto": "Llegó tarde", "creado": "2026-11-04 10:30"}

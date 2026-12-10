@@ -7,6 +7,7 @@ y por qué, y que lo desmarcado en la vista previa se respete.
 import contextlib
 import datetime
 import io
+import json
 import os
 import sys
 import unittest
@@ -235,6 +236,80 @@ class AsignarConDiasSinClases(unittest.TestCase):
                                                    "titulo": "5BA · Clase 2 (13/10/2026)"})
 
 
+class FrenoDeMuchasClases(unittest.TestCase):
+    """Más clases con la misma fecha de las que caben en un día: la corrida no escribe nada sin confirmación."""
+
+    def correr(self, simular=False, confirmar=False, seleccion=None, cuantas=12):
+        import argparse
+        import shutil
+        import tempfile
+        from unittest import mock
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        perfil = {"rut": "1-9", "iduser": "7", "unidades": [{"curso": "5BA", "id": 5, "nombre": "U1"}],
+                  "curso_ids": {"5BA": 1}}
+        ruta_sel = None
+        if seleccion is not None:
+            ruta_sel = os.path.join(tmp, "s.json")
+            with open(ruta_sel, "w", encoding="utf-8") as f:
+                json.dump({"claves": seleccion}, f)
+        args = argparse.Namespace(perfil="ana", guardar_clave=False, ver_destinos=False, destinos=False,
+                                  rehacer_destinos=False, opciones_destino=None, seleccion=ruta_sel,
+                                  guardar_unidades=False, buscar_unidades=False, unidades=None, meses=None,
+                                  fecha="01/12/2026", hoy=False, dias_atras=0, simular=simular,
+                                  confirmar_muchas=confirmar)
+        clases = [{"idclase": f"c{n}", "nombre": f"Clase {n}", "fechaini": "01/12/2026", "fechafin": "01/12/2026",
+                   "asignados": 0} for n in range(cuantas)]
+        clases += getattr(self, "clases_de_prueba", [])
+        asignadas = []
+        w.ITEMS.clear()
+        self.addCleanup(w.ITEMS.clear)
+        with mock.patch.multiple(w, parse_args=lambda: args, PERFILES={"ana": perfil}, obtener_password=lambda r: "x",
+                                 crear_session=lambda: None, login=lambda *a: None, verificar_sesion=lambda *a: None,
+                                 archivo_registro=lambda p: os.path.join(tmp, "registro.csv"),
+                                 destinos_elegidos=lambda: {}, unidades_nuevas=lambda *a, **k: ([], False),
+                                 listar_clases=lambda s, u: clases, finalizar_unidad=lambda *a: None,
+                                 datos_clase=lambda *a: {"idcolegio": 1, "idprofesor": 2, "iduser": 7},
+                                 listar_alumnas=lambda *a: ["a", "b"],
+                                 asignar_tarea=lambda s, **k: asignadas.append(k["idclase"])), \
+                mock.patch.object(w.rutas, "sin_clases", lambda p: os.path.join(tmp, "sin.json")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            w.main()
+        return asignadas
+
+    def test_se_detiene_sin_escribir_nada(self):
+        with self.assertRaises(RuntimeError) as error:
+            self.correr()
+        self.assertIn("Me detuve sin asignar nada: hay 12 clases con fecha 01/12/2026", str(error.exception))
+
+    def test_con_confirmacion_asigna(self):
+        self.assertEqual(len(self.correr(confirmar=True)), 12)
+
+    def test_la_vista_previa_no_se_frena(self):
+        self.assertEqual(self.correr(simular=True), [])
+        self.assertEqual(len([i for i in w.ITEMS if i["estado"] == "propuesto"]), 12)
+
+    def test_cuentan_solo_las_marcadas_y_un_dia_normal_pasa(self):
+        self.assertEqual(self.correr(seleccion=[f"c{n}" for n in range(10)]), [f"c{n}" for n in range(10)])
+        self.assertEqual(len(self.correr(cuantas=10)), 10)
+
+
+class AsignarSinReduccionDeJornada(FrenoDeMuchasClases):
+    """La clase «Reducción de jornada» que crea el libro (solo título) no se asigna como tarea a las alumnas."""
+
+    def test_no_ofrece_ni_asigna_la_clase_de_reduccion(self):
+        nombres = ["Clase 1", "Reducción de jornada", "  reduccion  de JORNADA "]
+        self.clases_de_prueba = [{"idclase": f"c{n}", "nombre": nombre, "fechaini": "01/12/2026",
+                                  "fechafin": "01/12/2026", "asignados": 0} for n, nombre in enumerate(nombres)]
+        self.assertEqual(self.correr(confirmar=True, cuantas=0), ["c0"])
+
+    def test_el_perfil_puede_llamarla_distinto(self):
+        self.assertTrue(w.es_de_reduccion("Jornada corta", {"reduccion_jornada": {"clase": "Jornada corta"}}))
+        self.assertFalse(w.es_de_reduccion("Reducción de jornada", {"reduccion_jornada": {"clase": "Jornada corta"}}))
+        self.assertTrue(w.es_de_reduccion("Reducción de jornada"))
+        self.assertFalse(w.es_de_reduccion("Clase 5: Reducción de jornada y algo más"))
+
+
 class OpcionesDeDestino(unittest.TestCase):
     """`asignar --opciones-destino`: solo consulta las unidades pedidas."""
 
@@ -287,6 +362,37 @@ class OpcionesDeDestino(unittest.TestCase):
                   if l.startswith("##OPCIONES ")]
         self.assertIn("Webclass no respondió", lineas[0]["error"])
         self.assertEqual(len(lineas[1]["opciones"]), 2)
+
+
+class PlanDiferenciado(unittest.TestCase):
+    """Una unidad de PD se asigna a su «Electivo …», no al curso entero."""
+
+    # Tal como las ofrece Webclass en «Asignar alumno» de 4° medio.
+    OPCIONES = [{"id": i, "nombre": n} for i, n in [
+        (237573, "4MA"), (237574, "4MB"),
+        (241133, "Electivo Filosofía y Política 4M"),
+        (241136, "Electivo Comprensión Histórica del Presente 4M"),
+        (241138, "Electivo Expresión Corporal 4M"),
+        (241139, "Electivo Participación y Argumentación 4M"),
+        (248102, "Electivo Danza")]]
+
+    def test_reconoce_el_plan_diferenciado(self):
+        self.assertTrue(w.es_diferenciada("Participación y Argumentación en Democracia - (Formación diferenciada)"))
+        self.assertFalse(w.es_diferenciada("Historia, Geografía y Ciencias Sociales"))
+
+    def test_elige_el_electivo_que_corresponde(self):
+        pya = w.electivo_de("Participación y Argumentación en Democracia - (Formación diferenciada)",
+                            self.OPCIONES)
+        chp = w.electivo_de("Comprensión Histórica del Presente - (Formación diferenciada)", self.OPCIONES)
+        self.assertEqual(pya["id"], 241139)
+        self.assertEqual(chp["id"], 241136)
+
+    def test_ante_la_duda_no_elige_nada(self):
+        self.assertIsNone(w.electivo_de("Geografía, Territorio y Desafíos Socioambientales - "
+                                        "(Formación diferenciada)", self.OPCIONES))
+        self.assertIsNone(w.electivo_de("Participación y Argumentación - (Formación diferenciada)",
+                                        self.OPCIONES + [{"id": 1, "nombre": "Electivo Participación y "
+                                                                             "Argumentación 4M (B)"}]))
 
 
 if __name__ == "__main__":

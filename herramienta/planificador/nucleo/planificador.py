@@ -27,9 +27,22 @@ def leer_guia_pie(nombre, contenido, avisos):
     return "", "", ""
 
 
+# Recordatorio al final del pedido, según el tipo de sesión
+VITAL_SEGUN_TIPO = {
+    "normal": "- El desarrollo se organiza en bloques temáticos que siguen las secciones del material.",
+    "trabajo": "- Es una CLASE DE TRABAJO: el Inicio presenta el trabajo y sus criterios de evaluación y el Desarrollo guía "
+               "sus etapas con el monitoreo del docente. No hay bloques de exposición de contenidos nuevos.",
+    "prueba": "- Es una CLASE DE PRUEBA: el Inicio expone el objetivo de la prueba, recuerda el reglamento de evaluación y "
+              "resuelve dudas; el Desarrollo es la entrega, aplicación y retiro de la prueba. No se exponen contenidos "
+              "nuevos ni se trabajan fuentes.",
+}
+
+
 def generar(perfil, asignatura, curso, tema, indicaciones, duracion, actividad_extra=None, link_canva="", url_video="",
-            archivos=(), guia_pie=None, al_avanzar=None):
+            archivos=(), guia_pie=None, al_avanzar=None, tipo_sesion="normal"):
     """archivos: [(nombre, bytes)]; guia_pie: (nombre, bytes) o None. Devuelve un dict con la planificación y avisos.
+
+    tipo_sesion: "normal", "trabajo" o "prueba" (ver nucleo/prompts.py).
 
     al_avanzar(tipo, datos) recibe el avance para mostrarlo en vivo: ("etapa", {etapa, texto}) al empezar cada parte,
     ("intento", {modelo}) cuando la IA empieza (o reintenta con otro modelo) y ("trozo", texto) mientras escribe.
@@ -59,8 +72,17 @@ def generar(perfil, asignatura, curso, tema, indicaciones, duracion, actividad_e
 
     link_canva = link_canva.strip()
     info_canva = f"LINK DE CANVA {link_canva}" if link_canva else "NO SE PROPORCIONÓ LINK DE CANVA."
+    tipo_sesion = prompts.tipo_valido(tipo_sesion)
     objetivo_manual, actividad_manual = pp.detectar_campos_manuales(indicaciones)
-    modo_cierre, fuente_cierre = cierre.elegir_modo(actividad_manual, texto_materiales)
+    modo_cierre, fuente_cierre = cierre.elegir_modo(actividad_manual, texto_materiales, tipo_sesion)
+    regla_trabajo = ""
+    if tipo_sesion == "trabajo":
+        # En una clase de trabajo, la «Actividad» (del docente o del material) es el trabajo mismo
+        trabajo = (pp.compactar_lineas(actividad_manual) if actividad_manual.strip()
+                   else pp.extraer_bloque_actividad(texto_materiales))
+        regla_trabajo = (f"TRABAJO DE LA CLASE (descríbelo fielmente en «Presentación del trabajo» y guíalo por etapas en "
+                         f"el Desarrollo): {trabajo}" if trabajo else
+                         "El docente no describió el trabajo: propón uno coherente con el objetivo y el material.")
 
     guia_objetivo, guia_actividades, guia_texto = leer_guia_pie(*(guia_pie or ("", b"")), avisos)
     objetivo_adaptado = pp.detectar_objetivo_adaptado(indicaciones) or guia_objetivo
@@ -87,7 +109,7 @@ def generar(perfil, asignatura, curso, tema, indicaciones, duracion, actividad_e
     material = re.sub(r"[ \t]+", " ", texto_materiales)
     material = re.sub(r"\n\s*\n+", "\n", material).strip()
     recorte = {}
-    prompt_sistema = prompts.construir_sistema(perfil, asignatura, PAUTAS_DUA)
+    prompt_sistema = prompts.construir_sistema(perfil, asignatura, PAUTAS_DUA, tipo_sesion)
     oas = curriculo.oa_del_curso(asignatura, curso)
 
     def construir_mensajes(info):
@@ -99,6 +121,7 @@ def generar(perfil, asignatura, curso, tema, indicaciones, duracion, actividad_e
 Asignatura: {asignatura}
 Curso: {curso}
 Tiempo: {tiempo_str}
+Tipo de sesión: {prompts.TIPOS_SESION[tipo_sesion]}
 Contenido o tema: {tema if tema.strip() else 'Extraer del material adjunto.'}
 
 INSTRUCCIONES DIRECTAS DEL DOCENTE (MÁXIMA PRIORIDAD):
@@ -107,6 +130,8 @@ INSTRUCCIONES DIRECTAS DEL DOCENTE (MÁXIMA PRIORIDAD):
 {info_canva}
 
 {regla_objetivo}
+
+{regla_trabajo}
 
 {regla_adecuacion}
 
@@ -118,7 +143,7 @@ MATERIALES DE CLASE SUBIDOS POR EL DOCENTE:
 INSTRUCCIÓN VITAL:
 - Cero asteriscos (*) y cero etiquetas entre paréntesis.
 - Separa los momentos con <<<INICIO>>>, <<<DESARROLLO>>> y <<<CIERRE>>>, y agrega al final <<<NOMBRE>>>, <<<EVALUACION>>>, <<<RECURSOS>>>, <<<ADECUACIONES>>>, <<<MOTIVACION>>>, <<<OA>>> y <<<DUA>>>.
-- El desarrollo se organiza en bloques temáticos que siguen las secciones del material.
+{VITAL_SEGUN_TIPO[tipo_sesion]}
 - Usa solo páginas, títulos, autores y datos reales del material de este tema.
 - No redactes el cierre de la clase ni escribas <<<CIERRE>>>: se redacta aparte.
 {regla_extra}"""
@@ -138,7 +163,7 @@ INSTRUCCIÓN VITAL:
     # El cierre se redacta aparte, con su propia validación (ver nucleo/cierre.py)
     avanzar("etapa", {"etapa": "cierre", "texto": "Escribiendo el cierre"})
     cie, origen_cierre = cierre.redactar(perfil, asignatura, curso, tema, pp.objetivo_de(ini) or objetivo_manual, des,
-                                         modo_cierre, fuente_cierre, pp.ultima_pagina(texto_materiales))
+                                         modo_cierre, fuente_cierre, pp.ultima_pagina(texto_materiales), indicaciones)
     if origen_cierre == "respaldo":
         avisos.append("No se pudo redactar el cierre con la IA; se usó un cierre base. Revísalo y ajústalo.")
 
@@ -157,6 +182,6 @@ INSTRUCCIÓN VITAL:
         "oa_claves": m_claves.group(1).strip() if m_claves else "",
         "dua": completar_dua([int(n) for n in re.findall(r"\d+", extras["DUA"]) if 1 <= int(n) <= 31]),
         "duracion_horas": horas_webclass(tiempo_str), "tiempo": tiempo_str, "asignatura": asignatura, "curso": curso,
-        "tema": tema.strip() or "Según material adjunto", "modelo": usado, "modo_cierre": modo_cierre, "origen_cierre": origen_cierre,
+        "tema": tema.strip() or "Según material adjunto", "tipo_sesion": tipo_sesion, "indicaciones": indicaciones, "modelo": usado, "modo_cierre": modo_cierre, "origen_cierre": origen_cierre,
         "avisos": avisos, "infos": infos, "intentos_previos": [a.split(";")[0] for a in avisos_ia],
     }

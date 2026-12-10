@@ -218,8 +218,9 @@ con el teclado, y la observación del periodo. Lo respondido queda en un borrado
 hasta guardarlo. «Guardar en WebClass» (`personalidad --datos cambios.json`) vuelve a leer la grilla,
 escribe solo las celdas distintas (lo mismo que el selector de WebClass) y la observación, y lo
 comprueba leyendo otra vez. Solo puede enviar esas dos escrituras: el mismo archivo de WebClass borra
-conductas y calificadores con otros casos, y esos no salen nunca. «Word» crea el informe de cada
-alumna en Documentos\Informes de personalidad\.
+conductas y calificadores con otros casos, y esos no salen nunca. «Informe» deja en
+Documentos\Informes de personalidad\ el de cada alumna: el PDF oficial de WebClass (`personalidad --pdf
+pedido.json`, el mismo de Personalidad > Informe de personalidad, con lo guardado allá) o un Word editable.
 
 ## Planificar (sin IA)
 

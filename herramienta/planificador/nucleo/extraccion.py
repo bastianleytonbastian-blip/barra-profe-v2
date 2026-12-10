@@ -3,17 +3,59 @@ import re
 from io import BytesIO
 
 
-def texto_pdf(archivo, avisos=None, nombre=""):
-    """archivo: ruta o file-like. Marca cada página con '--- Página N ---' (el prompt cita esas páginas)."""
+def _paginas_pymupdf(datos):
+    """Respaldo para PDF dañados o descargados a medias: PyMuPDF los repara al abrirlos. None si no está instalado."""
+    try:
+        import pymupdf
+    except ImportError:
+        try:
+            import fitz as pymupdf
+        except ImportError:
+            return None
+    try:
+        pymupdf.TOOLS.mupdf_display_errors(False)
+    except Exception:  # noqa: BLE001
+        pass
+    with pymupdf.open(stream=datos, filetype="pdf") as doc:
+        paginas = []
+        for pagina in doc:
+            try:
+                paginas.append(pagina.get_text() or "")
+            except Exception:  # noqa: BLE001  (una página rota no bota las demás)
+                paginas.append("")
+        return paginas
+
+
+def _paginas_pypdf(archivo):
     from pypdf import PdfReader          # se carga al leer un PDF, no al abrir el planificador
-    lector = PdfReader(archivo)
+    return [pagina.extract_text() or "" for pagina in PdfReader(archivo).pages]
+
+
+def texto_pdf(archivo, avisos=None, nombre=""):
+    """archivo: ruta o file-like. Marca cada página con '--- Página N ---' (el prompt cita esas páginas).
+
+    Si pypdf no puede abrirlo (PDF incompleto: «Stream has ended unexpectedly», «EOF marker not found»), prueba con
+    PyMuPDF, que repara el archivo; si tampoco, lanza el error para que texto_archivo lo convierta en aviso."""
+    if isinstance(archivo, str):
+        with open(archivo, "rb") as f:
+            datos = f.read()
+    else:
+        datos = archivo.read() if hasattr(archivo, "read") else archivo
+    try:
+        paginas = _paginas_pypdf(BytesIO(datos))
+    except Exception as error:  # noqa: BLE001
+        paginas = _paginas_pymupdf(datos)
+        if paginas is None or not any(p.strip() for p in paginas):
+            raise error
+        if avisos is not None:
+            avisos.append(f"El PDF '{nombre}' está dañado o incompleto (¿descarga cortada?). Se leyeron {len(paginas)} "
+                          "páginas, pero puede faltar el final: si importa, vuelve a descargarlo.")
     texto, vacias = "", 0
-    for num, pagina in enumerate(lector.pages):
-        contenido = pagina.extract_text() or ""
+    for num, contenido in enumerate(paginas):
         if not contenido.strip():
             vacias += 1
         texto += f"\n--- Página {num + 1} ---\n{contenido}"
-    total = len(lector.pages)
+    total = len(paginas)
     if avisos is not None and total and vacias > total / 2:
         avisos.append(f"El PDF '{nombre}' parece escaneado: no se pudo leer el texto de {vacias} de {total} páginas.")
     return texto
@@ -47,7 +89,19 @@ def texto_pptx(archivo):
 
 
 def texto_archivo(nombre, contenido, avisos=None):
-    """Texto de un archivo subido, rotulado para el prompt. contenido: bytes."""
+    """Texto de un archivo subido, rotulado para el prompt. contenido: bytes.
+    Un archivo ilegible no bota la planificación: se avisa y se sigue con el resto del material."""
+    try:
+        return _texto_archivo(nombre, contenido, avisos)
+    except Exception as e:  # noqa: BLE001
+        if avisos is None:
+            raise
+        avisos.append(f"No se pudo leer '{nombre}' ({e}); la planificación se generó sin ese archivo. "
+                      "Si es un PDF, probablemente se descargó incompleto: vuelve a descargarlo.")
+        return ""
+
+
+def _texto_archivo(nombre, contenido, avisos=None):
     bajo = nombre.lower()
     if bajo.endswith(".pdf"):
         return f"\n\n[DOCUMENTO PDF: {nombre}]\n" + texto_pdf(BytesIO(contenido), avisos, nombre)

@@ -76,8 +76,13 @@ class WebclassFalso:
         self.observaciones = {}               # alumna -> (id, texto)
         self.obedece = obedece                # False: responde bien, pero no guarda nada
         self.pedidos = []
+        self.pdfs = []
 
     def get(self, url, params=None, **_k):
+        if url.endswith("grilla_informepersonalidad.php"):
+            self.pdfs.append(params)
+            contenido = b"<html>error</html>" if params["a"] == "OTk5" else b"%PDF-1.4 informe"
+            return mock.Mock(content=contenido, raise_for_status=lambda: None)
         return mock.Mock(text="<input type ='hidden' id='colegio' value='1795' ><input type ='hidden' id='anio' "
                               "value='2026' >", raise_for_status=lambda: None)
 
@@ -261,6 +266,22 @@ class Guardar(unittest.TestCase):
         self.assertEqual(s.pedidos, [])
 
 
+class InformePdf(unittest.TestCase):
+    def test_baja_el_pdf_de_cada_alumna_y_avisa_el_que_falla(self):
+        s = WebclassFalso()
+        carpeta = tempfile.mkdtemp()
+        pedido = {"curso": "5BA", "curso_id": "237559", "periodo": "2", "carpeta": carpeta,
+                  "alumnas": [{"id": "101", "archivo": "01 Ana.pdf"}, {"id": "999", "archivo": "02 X.pdf"}]}
+        w.ITEMS.clear()
+        with mock.patch.object(w, "crear_session", return_value=s), mock.patch.object(w, "login"),                 mock.patch.object(w, "obtener_password", return_value="x"), mock.patch.object(w, "verificar_sesion"),                 mock.patch.dict(w.PERFILES, {"ana": PERFIL}):
+            P.informes_pdf("ana", pedido)
+        self.assertEqual({i["clave"]: i["estado"] for i in w.ITEMS}, {"101": "hecho", "999": "error"})
+        with open(os.path.join(carpeta, "01 Ana.pdf"), "rb") as f:
+            self.assertTrue(f.read().startswith(b"%PDF"))
+        self.assertEqual(s.pdfs[0], {"c": "MjM3NTU5", "a": "MTAx", "p": "Mg=="}, "curso, alumna y periodo en base64")
+        self.assertEqual(s.escrituras(), [])
+
+
 def encuesta_de_prueba():
     tabla = P.parsear_tabla(pagina_tabla(WebclassFalso().alumnas))
     e = P.armar_encuesta(tabla, P.parsear_areas(pagina_items()), P.parsear_nombres_calificadores(CALIFICADORES_COLEGIO))
@@ -342,6 +363,7 @@ class InformeWord(unittest.TestCase):
     def test_nombre_de_archivo_sin_caracteres_prohibidos(self):
         self.assertEqual(ip.nombre_de_archivo({"id": "1", "numero": 3, "nombre": 'Ana "La" Rios/Paz?'}),
                          "03 Ana La RiosPaz.docx")
+        self.assertEqual(ip.nombre_de_archivo({"id": "1", "numero": 3, "nombre": "Ana"}, ".pdf"), "03 Ana.pdf")
 
 
 if __name__ == "__main__":

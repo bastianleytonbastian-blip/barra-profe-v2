@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 
 import keyring
 import requests
@@ -283,6 +284,12 @@ def login(session: requests.Session, rut: str, password: str) -> None:
             f"HTTP {resp.status_code}. Respuesta cruda:\n{resp.text[:1000]}"
         ) from None
 
+    if accion == 3:
+        # Más de una cuenta con ese RUT (p. ej. una ex-alumna que después es profesora): WebClass pide elegir.
+        accion, texto = entrar_a_la_cuenta(session, texto, rut, password)
+        if accion is None:
+            return                      # la opción elegida ya dejó la sesión lista
+
     if accion != 1:
         raise RuntimeError(
             f"Login fallido: {re.sub('<[^>]+>', '', texto)} (accion={accion})"
@@ -290,6 +297,135 @@ def login(session: requests.Session, rut: str, password: str) -> None:
 
     # Sigue la redirección final que entrega el login (deja la sesión lista).
     session.get(f"https://plataforma.webescuela.cl{texto}", headers=HEADERS, timeout=30)
+
+
+# ---------------------------------------------------- RUT con más de una cuenta
+# Hay personas con dos usuarios en WebClass bajo el mismo RUT: el de profesora y uno antiguo de cuando eran alumnas.
+# Al entrar, WebClass responde accion=3 con un selector de cuentas (HTML). La barra elige la de profesora: la del
+# iduser del perfil o, si no se sabe (primera configuración), la única que diga «profesor». verificar_sesion() confirma
+# después que la sesión sea la correcta, así que una mala elección se detiene antes de escribir nada.
+DIAGNOSTICO_LOGIN = "diagnostico_login.html"
+
+
+def cuenta_esperada(rut: str) -> str:
+    """El iduser de la cuenta de profesor que usa el perfil de ese RUT ('' si todavía no hay perfil)."""
+    return next((str(p["iduser"]) for p in PERFILES.values() if p.get("rut") == rut and p.get("iduser")), "")
+
+
+def _argumentos_js(texto: str) -> list[str]:
+    """«1, 'ana', \"x,y\", 3» -> ['1', 'ana', 'x,y', '3']: los argumentos literales de una llamada JavaScript."""
+    return [a if a[:1] not in "'\"" else a[1:-1]
+            for a in re.findall(r"""\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^,]+?)\s*(?:,|$)""", texto)]
+
+
+def opciones_de_cuenta(pagina: str) -> list[dict]:
+    """Las cuentas que ofrece el selector: [{"texto", "tipo": enlace|formulario|js, "url"|"campos"|"funcion"+"args"}]."""
+    opciones = []
+    for m in re.finditer(r"<form\b([^>]*)>(.*?)</form>", pagina, re.S | re.I):
+        atributos, cuerpo = m.group(1), m.group(2)
+        campos = {n: html.unescape(v) for n, v in
+                  re.findall(r"<input\b[^>]*?name=[\"']([^\"']+)[\"'][^>]*?value=[\"']([^\"']*)[\"']", cuerpo, re.I)}
+        accion = re.search(r"action=[\"']([^\"']*)[\"']", atributos, re.I)
+        metodo = re.search(r"method=[\"']([^\"']*)[\"']", atributos, re.I)
+        opciones.append({"tipo": "formulario", "url": html.unescape(accion.group(1)) if accion else "",
+                         "metodo": (metodo.group(1) if metodo else "post").lower(), "campos": campos,
+                         "texto": " ".join(html.unescape(re.sub(r"<[^>]+>", " ", cuerpo)).split())})
+    sin_formularios = re.sub(r"<form\b.*?</form>", " ", pagina, flags=re.S | re.I)
+    # Cada etiqueta por separado (un <div> con clic puede tener dentro un <button> con el suyo): su texto llega hasta
+    # su primer cierre, que basta para leer la etiqueta de la cuenta.
+    for m in re.finditer(r"<(a|button|div|li|span|tr)\b([^>]*)>", sin_formularios, re.I):
+        atributos = m.group(2)
+        cierre = re.search(rf"</{m.group(1)}\s*>", sin_formularios[m.end():], re.I)
+        cuerpo = sin_formularios[m.end(): m.end() + cierre.start()] if cierre else ""
+        texto = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", cuerpo)).split())
+        js = re.search(r"onclick=\"([^\"]*)\"|onclick='([^']*)'|href=[\"']javascript:([^\"']*)[\"']", atributos, re.I)
+        if js:
+            llamada = re.match(r"\s*([\w.$]+)\s*\((.*)\)\s*;?\s*$", html.unescape(next(g for g in js.groups() if g)),
+                               re.S)
+            if llamada:
+                opciones.append({"tipo": "js", "funcion": llamada.group(1), "args": _argumentos_js(llamada.group(2)),
+                                 "texto": texto})
+            continue
+        enlace = re.search(r"href=[\"']([^\"'#][^\"']*)[\"']", atributos, re.I)
+        if m.group(1).lower() == "a" and enlace:
+            opciones.append({"tipo": "enlace", "url": html.unescape(enlace.group(1)), "texto": texto})
+    # Un botón dentro de otro elemento con el mismo clic es la misma cuenta: una sola opción, con el texto más largo.
+    unicas: dict = {}
+    for o in opciones:
+        llave = (o["tipo"], o.get("url"), o.get("funcion"), tuple(o.get("args", [])),
+                 tuple(sorted(o.get("campos", {}).items())))
+        if llave not in unicas or len(o["texto"]) > len(unicas[llave]["texto"]):
+            unicas[llave] = o
+    return list(unicas.values())
+
+
+def elegir_cuenta(opciones: list[dict], iduser: str) -> dict | None:
+    """La opción de la cuenta de profesor: la que lleva el iduser del perfil; si no, la única que dice «profesor»."""
+    def datos(o: dict) -> str:
+        return " ".join([o.get("url", ""), *o.get("args", []), *o.get("campos", {}).values()])
+    if iduser:
+        con_id = [o for o in opciones if re.search(rf"(?<!\d){re.escape(iduser)}(?!\d)", datos(o))]
+        if len(con_id) == 1:
+            return con_id[0]
+    profes = [o for o in opciones if re.search(r"profesor|docente", _sin_tildes(o["texto"]))
+              and not re.search(r"alumn|estudiante|apoderad", _sin_tildes(o["texto"]))]
+    return profes[0] if len(profes) == 1 else None
+
+
+def _sin_clave(texto: str, password: str) -> str:
+    """El texto sin la contraseña (tal cual, codificada para URL o como HTML), para guardarlo de diagnóstico."""
+    from urllib.parse import quote, quote_plus
+    for forma in sorted({password, quote(password), quote_plus(password), html.escape(password)}, key=len,
+                        reverse=True):
+        if forma:
+            texto = texto.replace(forma, "********")
+    return texto
+
+
+def entrar_a_la_cuenta(session: requests.Session, selector: str, rut: str, password: str):
+    """Elige en el selector de WebClass la cuenta de profesor y la sigue.
+
+    Devuelve (accion, texto) si la opción era un nuevo intento de login, o (None, None) si ya quedó la sesión.
+    RuntimeError, con el selector guardado sin la clave, si no hay una opción clara.
+    """
+    opciones = opciones_de_cuenta(selector)
+    elegida = elegir_cuenta(opciones, cuenta_esperada(rut))
+    if elegida is None or (elegida["tipo"] == "js" and elegida["funcion"] not in ("inicioExterno",
+                                                                                  "inicioExternoDesafio")):
+        rastro = os.path.join(carpeta_datos(), DIAGNOSTICO_LOGIN)
+        try:
+            with open(rastro, "w", encoding="utf-8") as f:
+                f.write(_sin_clave(selector, password))
+        except OSError:
+            rastro = "(no se pudo guardar)"
+        cuantas = len(opciones) or "varias"
+        raise RuntimeError(
+            f"Este RUT tiene más de una cuenta en WebClass (por ejemplo la de profesora y una antigua de alumna) y "
+            f"WebClass pide elegir entre {cuantas} opciones. No pude saber con seguridad cuál es la de profesor(a), "
+            f"así que no entré a ninguna. Envíale este archivo a quien mantiene la barra (no lleva tu contraseña): "
+            f"{rastro}")
+    print(f"WebClass pidió elegir cuenta: entro a «{elegida['texto'][:60] or 'la de profesor'}».")
+    if elegida["tipo"] == "js":
+        # inicioExterno(accion, nombre, pass, colegio, url[, desafio]): el mismo login, con la cuenta elegida.
+        a = elegida["args"] + [""] * 6
+        datos = {"accion": a[0], "nombre": a[1], "pass": a[2] or password, "colegio": a[3] or -1, "url": a[4],
+                 "caso": 1}
+        if elegida["funcion"] == "inicioExternoDesafio":
+            datos["desaf"] = a[5]
+        resp = session.post(f"{LOGIN_BASE}/autentificacion/controlador/controladorUsuario.php", data=datos,
+                            headers={**HEADERS, "X-Requested-With": "XMLHttpRequest", "Referer": f"{LOGIN_BASE}/"},
+                            timeout=30)
+        accion, texto = resp.json()
+        if accion == 3:
+            raise RuntimeError("WebClass volvió a pedir elegir cuenta después de elegir la de profesor(a).")
+        return accion, texto
+    from urllib.parse import urljoin
+    url = urljoin(f"{LOGIN_BASE}/", elegida["url"])
+    if elegida["tipo"] == "formulario" and elegida["metodo"] == "post":
+        session.post(url, data=elegida["campos"], headers=HEADERS, timeout=30)
+    else:
+        session.get(url, params=elegida.get("campos") or None, headers=HEADERS, timeout=30)
+    return None, None
 
 
 def listar_clases(session: requests.Session, id_unidad: int) -> list[dict]:
@@ -479,8 +615,43 @@ def destinos_de_clase(session: requests.Session, idclase: str, id_unidad: int,
         if not valor.strip() or not nombre:
             continue
         salida.append({"id": int(valor), "nombre": nombre,
-                       "es_taller": nombre.upper().startswith(("T.E", "T.J"))})
+                       "es_taller": nombre.upper().startswith(("T.E", "T.J", "ELECTIVO"))})
     return salida
+
+
+def es_diferenciada(asignatura: str) -> bool:
+    """Plan diferenciado (PD): sus alumnas son las del electivo, no el curso entero."""
+    return "diferenciad" in _sin_tildes(asignatura)
+
+
+def _sin_tildes(texto: str) -> str:
+    limpio = unicodedata.normalize("NFD", texto or "")
+    return "".join(c for c in limpio if unicodedata.category(c) != "Mn").lower()
+
+
+_PALABRAS_VACIAS = {"electivo", "formacion", "diferenciada", "para", "como", "desde"}
+
+
+def electivo_de(asignatura: str, opciones: list[dict]) -> dict | None:
+    """El «Electivo …» del desplegable que corresponde a una asignatura de PD.
+
+    «Participación y Argumentación en Democracia - (Formación diferenciada)» calza con
+    «Electivo Participación y Argumentación 4M». Se elige el que comparte más palabras,
+    y solo si es claramente el mejor: ante la duda, None (nunca el curso entero).
+    """
+    base = _sin_tildes(asignatura.split(" - (")[0])
+    palabras = {p for p in re.findall(r"[a-z]{4,}", base) if p not in _PALABRAS_VACIAS}
+    puntajes = []
+    for o in opciones:
+        nombre = _sin_tildes(o["nombre"])
+        if not nombre.startswith("electivo"):
+            continue
+        puntos = len(palabras & set(re.findall(r"[a-z]{4,}", nombre)))
+        puntajes.append((puntos, o))
+    puntajes.sort(key=lambda par: -par[0])
+    if not puntajes or puntajes[0][0] < 2 or (len(puntajes) > 1 and puntajes[1][0] == puntajes[0][0]):
+        return None
+    return puntajes[0][1]
 
 
 def listar_alumnas(
@@ -669,6 +840,12 @@ def parse_args() -> argparse.Namespace:
              "hoy). Reemplaza a --hoy/--dias-atras.",
     )
     parser.add_argument(
+        "--confirmar-muchas",
+        action="store_true",
+        help="Asigna aunque un mismo día tenga más clases de las que caben (el docente lo confirmó en la vista "
+             "previa). Sin esto, la corrida se detiene antes de escribir nada.",
+    )
+    parser.add_argument(
         "--opciones-destino",
         metavar="ID,ID",
         help="Para esas unidades, escribe a dónde se pueden asignar (##OPCIONES). "
@@ -687,6 +864,30 @@ def parse_args() -> argparse.Namespace:
              "perfil y las demás se anotan como rechazadas.",
     )
     return parser.parse_args()
+
+
+# La clase que «Reducción de jornada» (libro) crea solo con el título: es para el libro, no una tarea de las alumnas.
+CLASE_REDUCCION = "Reducción de jornada"
+
+
+def es_de_reduccion(nombre: str, perfil: dict | None = None) -> bool:
+    """¿Es la clase «Reducción de jornada» del libro? (el perfil puede llamarla distinto: «reduccion_jornada»)."""
+    propia = ((perfil or {}).get("reduccion_jornada") or {}).get("clase") or CLASE_REDUCCION
+    return " ".join(_sin_tildes(nombre).split()) == " ".join(_sin_tildes(propia).split())
+
+
+def filtrar_pendientes(clases: list[dict], fechas_filtro: set[str] | None, sin_clases: dict,
+                       perfil: dict | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+    """(por asignar, sin clase, de reducción): las clases sin alumnas asignadas de esas fechas. Las de días que el
+    docente marcó como «no hubo clase» (feriados, vacaciones…) y las «Reducción de jornada» del libro van aparte: no
+    se asignan ni se vuelven a ofrecer."""
+    import barra_utiles as bu
+    pendientes = [c for c in clases if c["asignados"] == 0]
+    if fechas_filtro:
+        pendientes = [c for c in pendientes if c["fechaini"] in fechas_filtro]
+    no_hubo = [c for c in pendientes if bu.clase_sin_tarea(sin_clases, c["idclase"], c["fechaini"])]
+    reduccion = [c for c in pendientes if c not in no_hubo and es_de_reduccion(c["nombre"], perfil)]
+    return [c for c in pendientes if c not in no_hubo and c not in reduccion], no_hubo, reduccion
 
 
 GRUPO_UNIDADES = "UNIDADES NUEVAS"
@@ -974,8 +1175,27 @@ def main() -> None:
     for u in incluidas:
         curso_ids.setdefault(u["curso"], u.get("curso_id"))
         nuevas_ids.add(str(u["id"]))
-    unidades = list(unidades) + [{"curso": u["curso"], "id": u["id"], "nombre": u["nombre"]}
+    unidades = list(unidades) + [{"curso": u["curso"], "id": u["id"], "nombre": u["nombre"],
+                                  "asignatura": u.get("asignatura", "")}
                                  for u in incluidas]
+
+    # Freno: antes de escribir nada se cuentan las clases por fecha. Más de las que caben en un día casi siempre son
+    # clases «guardadas» en esa fecha y no clases de ese día (el 02/12/2026 se asignaron así 114 de una vez).
+    clases_de: dict = {}
+    if not args.simular:
+        fechas = []
+        for info in unidades:
+            clases_de[info["id"]] = listar_clases(session, info["id"])
+            pendientes, _no_hubo, _reduccion = filtrar_pendientes(clases_de[info["id"]], fechas_filtro, sin_clases,
+                                                                  perfil)
+            fechas += [c["fechaini"] for c in pendientes if seleccion is None or str(c["idclase"]) in seleccion]
+        muchas = bu.dias_con_muchas_clases(fechas)
+        if muchas and not getattr(args, "confirmar_muchas", False):
+            raise RuntimeError(
+                f"Me detuve sin asignar nada: hay {bu.texto_muchas_clases(muchas)}, más de las que caben en un día "
+                f"({bu.LIMITE_CLASES_POR_DIA}). Suelen ser clases guardadas en esa fecha, no clases de ese día. "
+                "Revísalas en WebClass (cámbiales la fecha) o, si de verdad hay que asignarlas, usa «Asignar clases» "
+                "en la barra y confírmalo en la vista previa.")
 
     resumen = []
 
@@ -991,7 +1211,7 @@ def main() -> None:
         donde = f" -> {elegido['nombre']}" if elegido else ""
         print(f"=== {curso}: {info['nombre']} (unidad {id_unidad}){donde} ===")
 
-        clases = listar_clases(session, id_unidad)
+        clases = clases_de[id_unidad] if id_unidad in clases_de else listar_clases(session, id_unidad)
         es_nueva = str(id_unidad) in nuevas_ids
         if es_nueva:
             informar_unidad_nueva(info, sum(1 for c in clases if c["asignados"] == 0),
@@ -1012,16 +1232,34 @@ def main() -> None:
                 "Revisar manualmente antes de confiar en esta corrida."
             )
 
-        pendientes = [c for c in clases if c["asignados"] == 0]
-        if fechas_filtro:
-            pendientes = [c for c in pendientes if c["fechaini"] in fechas_filtro]
-        # Feriados, vacaciones…: lo que el docente marcó como «no hubo clase» no se asigna ni se vuelve a ofrecer.
-        no_hubo = [c for c in pendientes if bu.clase_sin_tarea(sin_clases, c["idclase"], c["fechaini"])]
+        pendientes, no_hubo, de_reduccion = filtrar_pendientes(clases, fechas_filtro, sin_clases, perfil)
         for c in no_hubo:
             print(f"  [SIN CLASES] {c['nombre']}: marcaste que no hubo esa clase ({c['fechaini'] or 'sin fecha'}).")
-        pendientes = [c for c in pendientes if c not in no_hubo]
+        for c in de_reduccion:
+            print(f"  [REDUCCIÓN] {c['nombre']} ({c['fechaini'] or 'sin fecha'}): es del libro, no se asigna a las alumnas.")
         print(f"  {len(clases)} clases, {len(pendientes)} pendientes de asignar."
               + (f" ({len(no_hubo)} sin clase: no se asignan)" if no_hubo else ""))
+
+        # Plan diferenciado sin destino elegido: va al «Electivo …», nunca al curso entero
+        # (el curso trae a todas las alumnas; el electivo, solo las que lo toman).
+        if pendientes and not elegido and es_diferenciada(info.get("asignatura", "")):
+            datos0 = datos_clase(session, pendientes[0]["idclase"], id_unidad)
+            electivo = electivo_de(info["asignatura"],
+                                   destinos_de_clase(session, pendientes[0]["idclase"], id_unidad, datos0))
+            if not electivo:
+                motivo = ("es plan diferenciado y no encontré su «Electivo» en Webclass: "
+                          "elígelo en «A dónde asigno cada unidad»")
+                print(f"  [PENDIENTE] {motivo}.")
+                for c in pendientes:
+                    item(c["idclase"], "pendiente", f"{curso} · {c['nombre']}", curso, "asignación",
+                         motivo=motivo)
+                    resumen.append((curso, c["nombre"], "PENDIENTE (electivo sin elegir)"))
+                print(f"##PROGRESO {n_unidad}/{len(unidades)} {curso}", flush=True)
+                continue
+            idcurso = electivo["id"]
+            print(f"  Plan diferenciado -> {electivo['nombre']}")
+            if not args.simular:
+                guardar_destino(id_unidad, electivo)       # queda a la vista en el editor de destinos
 
         procesadas = 0
         for clase in pendientes:

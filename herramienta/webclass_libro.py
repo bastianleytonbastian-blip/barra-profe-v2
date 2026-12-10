@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
+import html
 import json
 import os
 import re
@@ -72,7 +73,7 @@ def api_get(s, ruta: str, params: dict, token: str):
     return r.json().get("data", {})
 
 
-def api_post(s, ruta: str, params: dict, token: str):
+def api_post(s, ruta: str, params: dict | list, token: str):
     # Esta API recibe los parámetros en la query string, no en el cuerpo.
     r = s.post(f"{API}/{ruta}", params=params,
                headers={**w.HEADERS, "X-CSRF-TOKEN": token,
@@ -114,6 +115,8 @@ def abrir_electivos(bloque: dict) -> list[dict]:
             "lista_inasistentes": t.get("lista_inasistentes"),
             # Marcas propias del taller, para escribir en el lugar correcto.
             "es_electivo": True,
+            # Lo que la página del libro manda al declarar un taller: bloque = el taller, detalle = el bloque
+            "detalle_padre": t.get("id_bloque_detalle") or bloque.get("id_bloque_detalle"),
             "electivo_id": t.get("sp_id"),
             "electivo_nombre": t.get("electivo_nombre") or t.get("sp_nom") or "",
             "curso_electivo_detalle": None,
@@ -623,10 +626,52 @@ def completar_mes(s, perfil: dict, fecha: datetime.date, token: str, inicio,
     return registrar_rango(s, perfil, desde, hasta, token, inicio, filtro_cursos, simular)
 
 
+# Días de reducción de jornada (indicación de UTP, 01/12/2026): en el bloque va una clase que solo tiene el
+# título, un OA personalizado con el OAT y este leccionario. La asistencia se repite como siempre; la firma, a mano.
+REDUCCION_CLASE = w.CLASE_REDUCCION          # la misma que «Asignar» deja sin asignar
+REDUCCION_OAT_TITULO = "OAT"
+REDUCCION_OAT = ("Valorar y gestionar el tiempo libre y de recreación como un espacio fundamental para el "
+                 "desarrollo personal, promoviendo el bienestar físico, el equilibrio emocional y la sana "
+                 "convivencia con el entorno y los demás.")
+REDUCCION_LECCIONARIO = "Cambio de actividad por el periodo final del semestre."
+# Con --desde-hora: solo los bloques que empiezan a esa hora o después (las alumnas salen temprano). main() lo fija.
+REDUCCION_DESDE = ""
+
+
+def oa_personalizado(titulo: str, texto: str) -> dict:
+    """Un «OA Personalizado» tal como lo arma el libro de Webclass (addOAToList, caso 3)."""
+    return {"sectorId": "", "sectorNombre": "OA Personalizado", "sectorNivel": "", "ejeId": "",
+            "ejeNombre": "", "objetivoId": titulo, "objetivoNomenclatura": titulo,
+            "objetivoNombre": texto, "personalizado": 1}
+
+
+def textos_reduccion(perfil: dict) -> dict:
+    """Los textos de la reducción de jornada; el perfil puede cambiarlos con «reduccion_jornada»."""
+    propio = perfil.get("reduccion_jornada") or {}
+    return {"clase": propio.get("clase") or REDUCCION_CLASE,
+            "oat_titulo": propio.get("oat_titulo") or REDUCCION_OAT_TITULO,
+            "oat": propio.get("oat") or REDUCCION_OAT,
+            "leccionario": propio.get("leccionario") or REDUCCION_LECCIONARIO}
+
+
+def unidad_para_fecha(unidades: list[dict], fecha: datetime.date, cache: dict) -> dict:
+    """La unidad cuyas clases con fecha quedan más cerca de ese día (la primera si ninguna tiene fecha)."""
+    mejor, distancia = unidades[0], None
+    for u in unidades:
+        for c in cache.get(u["id"], []):
+            try:
+                d = abs((datetime.datetime.strptime(c.get("fechaini") or "", "%d/%m/%Y").date() - fecha).days)
+            except ValueError:
+                continue
+            if distancia is None or d < distancia:
+                mejor, distancia = u, d
+    return mejor
+
+
 def registrar_rango(s, perfil: dict, desde: datetime.date, hasta: datetime.date, token: str, inicio,
                     filtro_cursos: str | None, simular: bool, seleccion: set | None = None,
                     elecciones: dict | None = None, solo_listar: bool = False,
-                    dias: list | None = None) -> tuple[list, list]:
+                    dias: list | None = None, reduccion: bool = False) -> tuple[list, list]:
     """Registra (o solo lista) los días hábiles de un rango, de uno en uno.
 
     Con `dias` se usan exactamente esos días (por ejemplo, los de varios
@@ -667,7 +712,8 @@ def registrar_rango(s, perfil: dict, desde: datetime.date, hasta: datetime.date,
         try:
             r, sf = registrar_dia(s, perfil, dia, token, inicio, filtro_cursos, simular,
                                   progreso=False, seleccion=seleccion, elecciones=elecciones,
-                                  caches=caches, con_fecha=True, solo_listar=solo_listar)
+                                  caches=caches, con_fecha=True, solo_listar=solo_listar,
+                                  reduccion=reduccion)
         except Exception as exc:                     # noqa: BLE001
             # Un día que falle no puede dejar el resto sin registrar.
             print(f"  [ERROR] {dia:%d/%m}: {str(exc)[:120]}")
@@ -685,8 +731,13 @@ def registrar_dia(s, perfil: dict, fecha: datetime.date, token: str, inicio,
                   filtro_cursos: str | None, simular: bool,
                   progreso: bool = True, seleccion: set | None = None,
                   elecciones: dict | None = None, caches: dict | None = None,
-                  con_fecha: bool = False, solo_listar: bool = False) -> tuple[list, list]:
+                  con_fecha: bool = False, solo_listar: bool = False,
+                  reduccion: bool = False) -> tuple[list, list]:
     """Declara OA, leccionario y asistencia de ese día.
+
+    Con `reduccion` (días de reducción de jornada) no se busca la clase planificada: se asocia al bloque una clase
+    que solo lleva el título «Reducción de jornada» (se crea en la unidad si no existe ese día), y se declaran el
+    OAT como OA personalizado y el leccionario de UTP.
 
     Devuelve (lo que hizo, lo que quedó sin firmar). Está aparte de main()
     para poder repetirlo día por día (registrar_rango). Con `solo_listar` no
@@ -719,6 +770,89 @@ def registrar_dia(s, perfil: dict, fecha: datetime.date, token: str, inicio,
             if u["id"] not in cache:
                 cache[u["id"]] = w.listar_clases(s, u["id"])
 
+    simuladas: set = caches.setdefault("reduccion_simulada", set())
+
+    def reducir(b: dict, curso: str, curso_id: int, etiqueta: str, clave: str, hora: str, asig: str,
+                grupo: str, sin_clase: dict | None) -> None:
+        """Bloque de un día de reducción de jornada: clase solo con título + OAT + leccionario de UTP."""
+        textos = textos_reduccion(perfil)
+        unidades = unidades_vigentes(s, token, curso_id, b.get("nivel"), asig, fecha, cache_unidades, perfil)
+        if not unidades:
+            motivo = f"no encontré unidades de «{asig}» en tu planificación para ese curso"
+            print(f"  [PENDIENTE] {etiqueta}: {motivo}.")
+            w.item(clave, "pendiente", etiqueta, grupo, "reducción de jornada", motivo=motivo, sin_clase=sin_clase)
+            resumen.append((etiqueta, "PENDIENTE: " + motivo))
+            return
+        clases_de(unidades)
+        dia = fecha.strftime("%d/%m/%Y")
+        buscado = _normalizar(textos["clase"])
+        existente = next(((u, c) for u in unidades for c in cache[u["id"]]
+                          if c.get("fechaini") == dia and _normalizar(c.get("nombre", "")) == buscado), None)
+        unidad = existente[0] if existente else unidad_para_fecha(unidades, fecha, cache)
+        nombre_unidad = html.unescape(unidad.get("nombre") or unidad.get("name") or "").strip('"“” ')
+        nueva = not existente and (unidad["id"], dia) not in simuladas
+        que = (f"clase «{textos['clase']}» ({'nueva' if nueva else 'ya creada'}"
+               f"{', unidad «' + nombre_unidad[:40] + '»' if nombre_unidad else ''}) + OAT + leccionario")
+        if simular:
+            simuladas.add((unidad["id"], dia))      # el segundo bloque del día usaría la misma clase
+            print(f"  [SIMULAR] {etiqueta} -> {que}")
+            w.item(clave, "propuesto", etiqueta, grupo, "reducción de jornada", que, sin_clase=sin_clase)
+            resumen.append((etiqueta, f"se declararía: {que}"))
+            return
+        if existente:
+            idclase = existente[1]["idclase"]
+        else:
+            from webclass_clases import crear_clase
+            idclase = crear_clase(s, id_unidad=int(unidad["id"]), nombre=textos["clase"], fecha=dia,
+                                  hora=(b.get("inicio") or "08:00")[:5], horas="1")
+            cache[unidad["id"]].append({"idclase": idclase, "nombre": textos["clase"], "fechaini": dia})
+        electivo = bool(b.get("es_electivo"))
+        asignatura_id = (b.get("asignatura_id") if electivo
+                         else asignatura_del_bloque(s, curso_id, fecha, b, token))
+
+        def asociar(id_clase) -> bool:
+            api_post(s, "plan-add-class",
+                     {"classID": id_clase, "detalle": b["id_bloque_detalle"],
+                      "date": fecha.strftime("%Y-%m-%d"), "start": b["inicio"],
+                      "end": b["termino"], "asignatura": asignatura_id,
+                      "idusuario": perfil["iduser"],
+                      "isElectivo": "true" if electivo else "false"}, token)
+            return bool(api_get(s, "get-block-declared-classes",
+                                {"detalle": b["id_bloque_detalle"]}, token).get("classes"))
+
+        if not asociar(idclase):
+            # Una clase ya asociada a otro bloque del día no se deja asociar de nuevo: este bloque lleva la suya
+            from webclass_clases import crear_clase
+            idclase = crear_clase(s, id_unidad=int(unidad["id"]), nombre=textos["clase"], fecha=dia,
+                                  hora=(b.get("inicio") or "08:00")[:5], horas="1")
+            if not asociar(idclase):
+                raise RuntimeError("WebClass no asoció la clase «Reducción de jornada» al bloque.")
+        # Como el resto de esta API, en la query string; la lista de OA con corchetes (oas[0][campo]),
+        # que el servidor lee como arreglo. En el cuerpo JSON respondía SUCCESS pero no guardaba nada.
+        respuesta = api_post(s, "declare-oas",
+                             # En un taller, como la página: bloque = el taller, detalle = el bloque que lo contiene
+                             [("bloque", b["id_bloque_detalle"] if electivo and b.get("detalle_padre") else 0),
+                              ("detalle", b["detalle_padre"] if electivo and b.get("detalle_padre")
+                               else b["id_bloque_detalle"]),
+                              ("idusuario", perfil["iduser"]), ("asignatura", asignatura_id),
+                              ("actividad", textos["leccionario"]), ("isElectivo", 1 if electivo else 0)]
+                             + [(f"oas[0][{k}]", v)
+                                for k, v in oa_personalizado(textos["oat_titulo"], textos["oat"]).items()],
+                             token)
+        if isinstance(respuesta, dict) and respuesta.get("status") not in (None, "SUCCESS"):
+            raise RuntimeError(f"Webclass no aceptó el OAT: {str(respuesta.get('msg') or respuesta)[:160]}")
+        # Se comprueba leyendo lo declarado: WebClass puede responder SUCCESS sin guardar
+        declarados = api_get(s, "get-block-declared-oas", {"detalle": b["id_bloque_detalle"]}, token).get("oas", [])
+        if not declarados:
+            raise RuntimeError("WebClass respondió bien pero el OAT no quedó declarado en el bloque; "
+                               "revísalo en el libro antes de reintentar.")
+        print(f"  [OK] {etiqueta} -> {que}")
+        w.item(clave, "hecho", etiqueta, grupo, "reducción de jornada", que)
+        resumen.append((etiqueta, "declarado (reducción de jornada)"))
+        registrar([inicio.strftime("%d/%m/%Y %H:%M"), fecha.strftime("%d/%m/%Y"),
+                   curso, hora, asig, textos["clase"], "declarado (reducción de jornada)",
+                   "firmada" if b["val_firma"] else "sin firmar"])
+
     def procesar(b: dict, curso: str, curso_id: int, dia_completo: list, etiqueta: str,
                  clave: str, hora: str, asig: str, grupo: str, sin_clase: dict | None = None) -> None:
         """Un bloque: asistencia, OA y leccionario. Cada resultado se informa como ítem."""
@@ -742,6 +876,9 @@ def registrar_dia(s, perfil: dict, fecha: datetime.date, token: str, inicio,
         if b["val_oa"] and b["val_leccionario"]:
             print(f"  [YA] {etiqueta}: OA y leccionario ya estaban.")
             w.item(clave, "ya", etiqueta, grupo, "OA y leccionario")
+            return
+        if reduccion:
+            reducir(b, curso, curso_id, etiqueta, clave, hora, asig, grupo, sin_clase)
             return
 
         unidades = unidades_vigentes(s, token, curso_id, b.get("nivel"), asig,
@@ -827,6 +964,9 @@ def registrar_dia(s, perfil: dict, fecha: datetime.date, token: str, inicio,
                 etiqueta = f"{fecha:%d/%m} {etiqueta}"
                 clave += f"|{fecha:%Y-%m-%d}"
                 grupo = f"{DIAS_CORTOS[fecha.weekday()]} {fecha:%d/%m}"
+            if reduccion and REDUCCION_DESDE and (b.get("inicio") or "")[:5].zfill(5) < REDUCCION_DESDE:
+                print(f"  [ANTES DE {REDUCCION_DESDE}] {etiqueta}: clase normal, no es de reducción de jornada.")
+                continue
             clave_dia = bu.clave_con_fecha(clave, fecha)
             if clave_dia in SIN_CLASES["bloques"]:
                 print(f"  [SIN CLASE] {etiqueta}: marcaste que no hubo esa clase.")
@@ -1052,6 +1192,11 @@ def main() -> None:
     p.add_argument("--solo-listar", action="store_true",
                    help="No escribe ni consulta la planificación: solo lista los bloques que "
                         "tienen algo por completar (la vista previa de la barra).")
+    p.add_argument("--reduccion", action="store_true",
+                   help="Días de reducción de jornada (con --fechas): en cada bloque, clase «Reducción de "
+                        "jornada» solo con título, el OAT como OA personalizado y el leccionario de UTP.")
+    p.add_argument("--desde-hora", metavar="HH:MM",
+                   help="Con --reduccion: solo los bloques que empiezan a esa hora o después.")
     p.add_argument("--diagnostico", action="store_true",
                    help="Informe de solo lectura de por qué un día no se puede registrar solo "
                         "(lista del curso, bloques anteriores, planificación). No escribe nada.")
@@ -1061,7 +1206,12 @@ def main() -> None:
     args = p.parse_args()
 
     perfil = w.PERFILES[args.perfil]
-    global REGISTRO, SIN_CLASES
+    global REGISTRO, SIN_CLASES, REDUCCION_DESDE
+    if args.desde_hora:
+        m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", args.desde_hora.strip())
+        if not m:
+            raise ValueError("Escribe la hora así: 12:50.")
+        REDUCCION_DESDE = f"{int(m.group(1)):02d}:{m.group(2)}"
     REGISTRO = w.rutas.registro("registro_libro", args.perfil)      # el CSV de este docente
     SIN_CLASES = bu.leer_sin_clases(w.rutas.sin_clases(args.perfil))
     seleccion = w.leer_seleccion(args.seleccion)
@@ -1108,7 +1258,10 @@ def main() -> None:
                              "pasado, y como máximo 62 por vez.")
         print(f"=== {len(dias)} días elegidos: {dias[0]:%d/%m/%Y} al {dias[-1]:%d/%m/%Y} ===")
         resumen, sin_firma = registrar_rango(s, perfil, dias[0], dias[-1], token, inicio, args.cursos,
-                                             args.simular, seleccion, elecciones, args.solo_listar, dias)
+                                             args.simular, seleccion, elecciones, args.solo_listar, dias,
+                                             reduccion=args.reduccion)
+    elif args.reduccion:
+        raise ValueError("--reduccion va con --fechas: los días de reducción de jornada.")
     elif args.desde or args.solo_listar:
         hoy = datetime.date.today()
         desde = _fecha_pedida(args.desde) if args.desde else fecha

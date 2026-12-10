@@ -58,6 +58,12 @@ export async function montarPlanificar(cont) {
           <div class="fila-plantilla"><span class="ayuda">Si escribes «Objetivo:» o «Actividad:», la planificación usa exactamente lo que pongas.
             Tus plantillas se editan en <a href="#/perfil">Mi perfil</a>.</span>
             <button class="btn chico" id="guardar-plantilla" type="button">Guardar como plantilla</button></div></div>
+        <div class="campo"><label for="f-tipo">Tipo de clase</label>
+          <select id="f-tipo">
+            <option value="normal">Clase normal</option>
+            <option value="trabajo">Clase de trabajo</option>
+            <option value="prueba">Clase de prueba</option></select>
+          <span class="ayuda" id="f-tipo-ayuda"></span></div>
         <div class="campo"><label for="f-duracion">Duración de la clase (minutos)</label>
           <input type="number" id="f-duracion" min="30" max="240" step="5" value="${perfil.duracion_defecto || 90}"></div>
         <div class="campo" id="extras-curso"></div>
@@ -134,6 +140,9 @@ export async function montarPlanificar(cont) {
     if (idUnidad) await listas;   // llegó una unidad desde la barra: se muestra ya elegida
   }
 
+  const ayudaTipo = () => { $("#f-tipo-ayuda").textContent = AYUDA_TIPO[$("#f-tipo").value] || ""; };
+  $("#f-tipo").onchange = ayudaTipo;
+  ayudaTipo();
   pintarPlantillas();
   $("#f-plantilla").onchange = (e) => {
     const p = (compartido.perfil?.plantillas || [])[Number(e.target.value)];
@@ -155,6 +164,12 @@ export async function montarPlanificar(cont) {
     $("#resultado").scrollIntoView({ block: "start" });
   }
 }
+
+const AYUDA_TIPO = {
+  normal: "Exposición por bloques del material y cierre de síntesis.",
+  trabajo: "Presentas el trabajo y sus criterios de evaluación, guías sus etapas y cierras revisando el avance. Escribe el trabajo en «Actividad:».",
+  prueba: "Objetivo de la prueba, reglamento de evaluación, dudas, aplicación y preguntas de metacognición al cierre.",
+};
 
 function notaUnidad(u, elegida) {
   $("#nota-unidad").innerHTML = `<div class="nota info">Unidad elegida en Barra Profe: <b>${esc(u.curso)} · ${esc(u.asignatura)} · ${esc(u.nombre)}</b>.
@@ -206,6 +221,7 @@ async function generar(extra) {
   $("#resultado").scrollIntoView({ behavior: "smooth", block: "start" });   // a la vista mientras se escribe
   try {
     const datos = { asignatura, curso, tema, indicaciones: $("#f-indic").value, duracion: Number($("#f-duracion").value) || 90,
+      tipo_sesion: $("#f-tipo").value,
       actividad_extra: extra, canva: $("#f-canva").value, video };
     let id = null;
     try {

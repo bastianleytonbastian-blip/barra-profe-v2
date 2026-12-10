@@ -3,6 +3,29 @@
 Regla: cada cambio que se reparta sube el número de `VERSION` y agrega una línea aquí.
 Formato del número: MAYOR.MENOR.PARCHE (MAYOR: cambia cómo se usa · MENOR: función nueva · PARCHE: arreglo).
 
+## 2.13.0
+- Arreglo: quien tiene dos cuentas en WebClass con el mismo RUT (la de profesora y una antigua de cuando era alumna) no
+  podía agendar clases ni registrar el libro: WebClass pide elegir cuenta y la barra lo tomaba como «Login fallido».
+  Ahora elige sola la de profesor(a) (la de su perfil) y lo confirma antes de escribir nada. Si no puede saber cuál es,
+  no entra a ninguna y guarda lo que respondió WebClass (sin la contraseña) en datos\diagnostico_login.html.
+- Freno en «Asignar clases»: si un mismo día tiene más de 10 clases por asignar (más de las que caben en un día de
+  colegio), casi seguro son clases guardadas en esa fecha. La vista previa lo avisa en rojo y, al continuar, pregunta
+  antes de asignarlas (por defecto «No»). Sin esa confirmación la corrida se detiene sin escribir nada, también desde
+  el acceso directo del escritorio o «Continuar sin vista previa». El 02/12/2026 una corrida asignó así 114 clases.
+- Informe de personalidad al día con WebClass, que ahora trae su propio informe por alumna (Personalidad > Informe de
+  personalidad): «Informe en» elige entre el PDF oficial de WebClass (el mismo que se imprime allá) y el Word editable
+  de la barra. El PDF muestra solo lo guardado en WebClass, así que con cambios sin guardar la barra pide guardar antes.
+- Arreglo: un aviso largo en esa ventana la ensanchaba hasta salirse de la pantalla; ahora va en su propia línea.
+- Botón nuevo «Reducción de jornada» (indicación de UTP del 01/12/2026), de Ignacio: eliges los días (también un rango,
+  «02/11 al 17/11», o varios separados por coma), los cursos y desde qué hora salen temprano; con vista previa, cada
+  bloque recibe la clase «Reducción de jornada» (solo el título), el OAT y el leccionario de UTP, y repite la asistencia.
+  La firma la haces tú. «Asignar clases» no asigna esa clase a las alumnas: es solo para el libro.
+- «Asignar clases», de Ignacio: una unidad de plan diferenciado (PD) va a su «Electivo …» y no al curso entero; si no
+  encuentra el electivo con claridad, la deja pendiente.
+- Trae el planificador 1.6.3, de Ignacio: «Tipo de clase» (normal, de trabajo o de prueba, con normas del reglamento de
+  evaluación en Mi perfil), el cierre respeta lo que pidas en «Indicaciones propias» y un PDF dañado ya no bota la
+  planificación.
+
 ## 2.12.0
 - Avisos de observaciones: elige cursos en ⚙ Ajustes → Profesor → «Avisos de observaciones del libro» (los tuyos o
   cualquiera del colegio). Mientras la barra esté abierta, cada 10 minutos mira el libro de clases (solo lectura) y avisa

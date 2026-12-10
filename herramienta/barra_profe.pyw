@@ -71,7 +71,7 @@ from barra_utiles import (                # noqa: E402
     minutos, monitores, niveles_del_docente, nombre_de_nivel, opciones_de_pregunta, ordenar_carpetas, parsear_item, parsear_opciones, parsear_progreso, partes_de_comando,
     rango_de_atajo, reemplazar_variables, resumir_ejecucion, saludo_para, tour_pendiente,
     asunto_de_correo, avisos_de_observaciones, cursos_en_nombres, problemas_de_observacion, texto_atrasados,
-    texto_de_correo, titulo_de_aviso, traducir_error,
+    texto_de_correo, titulo_de_aviso, traducir_error, muchas_clases_en_previa, texto_muchas_clases,
     vista_previa_libro, vista_previa_simulacion, vista_previa_subir,
     asignatura_corta, bloques_de_horario_webclass, horario_vencido, leer_json, pestana_de_registro,
     PIN_VALIDO, desbloqueo_vigente, guardar_pin, marcar_desbloqueo, pin_correcto, ruta_pin, tiene_pin,
@@ -722,13 +722,16 @@ def abrir(herramienta: dict, maestra: tk.Misc | None = None) -> None:
     # Antes de escribir en Webclass se muestra qué se va a hacer (vista previa).
     if (herramienta.get("vista_previa") and not herramienta.get("_confirmado")
             and tipo in ("consola", "webclass", "webclass-confirmar")):
-        VistaPrevia(maestra, herramienta,
-                    lambda claves, todas: abrir({**herramienta, "_confirmado": True,
+        previa = dict(herramienta)        # una copia: lo que confirme la vista previa no debe quedar en el botón
+        VistaPrevia(maestra, previa,
+                    lambda claves, todas: abrir({**previa, "_confirmado": True,
                                                  "_seleccion": (claves, todas)}, maestra))
         return
     # Lo que el docente dejó marcado en la vista previa (nada si marcó todo).
     claves, todas = herramienta.get("_seleccion") or (None, [])
     extra = argumentos_de_seleccion(claves, todas, rutas.dato("selecciones")) if claves else []
+    if herramienta.get("_confirmar_muchas"):     # aceptó asignar muchas clases de un mismo día (ver VistaPrevia)
+        extra.append("--confirmar-muchas")
     try:
         if tipo == "url":
             webbrowser.open(destino)
@@ -2922,6 +2925,7 @@ class VistaPrevia(tk.Toplevel):
         self.lista = None
         familia = "Segoe UI"
         items = datos.get("items") or []
+        self._items_previa = items
         if items:
             self._armar_lista(items)
         else:
@@ -2937,6 +2941,12 @@ class VistaPrevia(tk.Toplevel):
                                                           padx=(6, 0))
             tk.Frame(self.cuerpo, bg=COLOR_BOTON, height=8).pack()
         self.aviso.configure(text=datos["aviso"])
+        muchas = self._muchas_clases()
+        if muchas:
+            self.aviso.configure(
+                text=f"⚠ Ojo: {texto_muchas_clases(muchas)}. Un día no tiene tantas clases: suelen ser clases "
+                     "guardadas en esa fecha. Desmarca las que no correspondan antes de continuar."
+                     + (f"\n{datos['aviso']}" if datos["aviso"] else ""), fg=COLOR_ERROR)
         if datos["hay_trabajo"] is False:
             self.subtitulo.configure(text="Por ahora no hay nada que hacer.")
             self._poner_botones([("Cerrar", self.destroy, True),
@@ -3060,9 +3070,25 @@ class VistaPrevia(tk.Toplevel):
             self.selector_asignatura.guardar()
         claves = self.lista.marcadas() if self.lista else None
         todas = self.lista.todas() if self.lista else []
+        muchas = self._muchas_clases(claves)
+        if muchas:
+            if not messagebox.askyesno(
+                    "Barra Profe", f"Vas a asignar {texto_muchas_clases(muchas)}.\n\nUn día no tiene tantas clases: "
+                    "suelen ser clases guardadas en esa fecha, y asignarlas se las muestra a todas las alumnas.\n\n"
+                    "¿Asignarlas igual?", icon="warning", default="no", parent=self):
+                self.aviso.configure(text="No se asignó nada. Desmarca las clases que no correspondan o cancela.",
+                                     fg=COLOR_ERROR)
+                return
+            self.herramienta["_confirmar_muchas"] = True     # la corrida lo exige (--confirmar-muchas)
         accion = self.continuar
         self.destroy()
         accion(claves, todas)
+
+    def _muchas_clases(self, claves: list[str] | None = None) -> list[tuple[str, int]]:
+        """Fechas con más clases de las que caben en un día, entre las de «Asignar» (todas o las marcadas)."""
+        if (self.herramienta.get("destino") or "").split()[:1] != ["asignar"]:
+            return []
+        return muchas_clases_en_previa(getattr(self, "_items_previa", []), claves)
 
     # ------------------------------------------------ simulación (consulta Webclass)
     def _calcular(self) -> None:
@@ -3870,6 +3896,8 @@ class VentanaPersonalidad(VentanaBase):
     """
 
     ANCHO = 900
+    # El PDF lo arma WebClass (su informe oficial, con lo GUARDADO allá); el Word, la barra (editable, con lo de aquí).
+    FORMATOS = ("PDF de WebClass", "Word (editable)")
 
     def __init__(self, maestra, herramienta: dict):
         super().__init__(maestra, "Informe de personalidad",
@@ -3899,9 +3927,20 @@ class VentanaPersonalidad(VentanaBase):
         tk.Label(arriba, text="Periodo", bg=COLOR_FONDO, fg=COLOR_TENUE, font=letra(9)).pack(side="left")
         self.periodo = ttk.Combobox(arriba, values=[], state="readonly", width=18, style="Barra.TCombobox",
                                     font=letra(10))
-        self.periodo.pack(side="left", padx=(6, 0))
-        self.estado = tk.Label(arriba, text="", bg=COLOR_FONDO, fg=COLOR_TENUE, font=letra(9), anchor="e")
-        self.estado.pack(side="right")
+        self.periodo.pack(side="left", padx=(6, 14))
+        tk.Label(arriba, text="Informe en", bg=COLOR_FONDO, fg=COLOR_TENUE, font=letra(9)).pack(side="left")
+        self.formato = ttk.Combobox(arriba, values=self.FORMATOS, state="readonly", width=16, style="Barra.TCombobox",
+                                    font=letra(10))
+        self.formato.set(leer_preferencias().get("personalidad_formato") or self.FORMATOS[0])
+        if self.formato.get() not in self.FORMATOS:
+            self.formato.set(self.FORMATOS[0])
+        self.formato.pack(side="left", padx=(6, 0))
+        self.formato.bind("<<ComboboxSelected>>",
+                          lambda _e: guardar_preferencias(personalidad_formato=self.formato.get()))
+        # En su propia línea y con salto: un aviso largo no debe ensanchar la ventana fuera de la pantalla.
+        self.estado = tk.Label(self.cuerpo, text="", bg=COLOR_FONDO, fg=COLOR_TENUE, font=letra(9), anchor="w",
+                               justify="left", wraplength=self.ancho_texto())
+        self.estado.pack(fill="x", pady=(6, 0))
         self.curso.bind("<<ComboboxSelected>>", lambda _e: self._cargar())
         self.periodo.bind("<<ComboboxSelected>>", lambda _e: self._cargar(self._periodo_elegido()))
 
@@ -3942,8 +3981,8 @@ class VentanaPersonalidad(VentanaBase):
         self.boton("Siguiente ▶", self._siguiente, principal=True)
         self.boton("◀ Anterior", self._anterior)
         self.boton("Guardar en WebClass…", self._guardar_en_webclass)
-        self.boton("Word: todas", lambda: self._informes(todas=True))
-        self.boton("Word: esta alumna", lambda: self._informes(todas=False))
+        self.boton("Informe: todas", lambda: self._informes(todas=True))
+        self.boton("Informe: esta alumna", lambda: self._informes(todas=False))
         self._ajustar_alto()
         self.colocar()
         preferencias = leer_preferencias()
@@ -4190,12 +4229,15 @@ class VentanaPersonalidad(VentanaBase):
                     lambda claves, todas: abrir({**previa, "_confirmado": True, "_seleccion": (claves, todas)}, maestra))
 
     def _informes(self, todas: bool) -> None:
-        """El informe en Word de esta alumna o de todas, con lo que se ve aquí (también lo aún no guardado)."""
+        """El informe de esta alumna o de todas: el PDF oficial de WebClass o el Word que arma la barra."""
         if self.encuesta is None:
             return
         encuesta, borrador = self.encuesta, json.loads(json.dumps(self.borrador))
         alumnas = encuesta["alumnas"] if todas else [self._alumna()]
         carpeta = ip.carpeta_de_informes(os.path.join(CASA, "Documents"), encuesta)
+        if self.formato.get() == self.FORMATOS[0]:
+            self._informes_pdf(encuesta, borrador, alumnas, carpeta)
+            return
         colegio = "" if self.colegio.isdigit() else self.colegio
         jefatura = encuesta["curso"] == self.jefatura
         sin_guardar = any(ip.tiene_cambios(a, borrador) for a in alumnas)
@@ -4218,6 +4260,53 @@ class VentanaPersonalidad(VentanaBase):
                                   fg=COLOR_OK)
             try:
                 os.startfile(creados[0] if len(creados) == 1 else carpeta)
+            except OSError as exc:
+                registrar("no se pudo abrir el informe de personalidad", str(exc))
+        self.en_segundo_plano(trabajo, listo)
+
+    def _informes_pdf(self, encuesta: dict, borrador: dict, alumnas: list[dict], carpeta: str) -> None:
+        """Baja de WebClass su informe oficial. Muestra solo lo guardado allá: con cambios pendientes saldría
+        desactualizado, así que primero hay que guardar."""
+        pendientes = [a for a in alumnas if ip.tiene_cambios(a, borrador)]
+        if pendientes:
+            quien = pendientes[0]["nombre"] if len(pendientes) == 1 else f"{len(pendientes)} alumnas"
+            self.estado.configure(text=f"Primero «Guardar en WebClass»: {quien} con cambios sin guardar (el PDF de "
+                                       "WebClass muestra solo lo guardado allá).", fg=COLOR_ERROR)
+            return
+        pedido = {"curso": encuesta["curso"], "curso_id": encuesta["curso_id"], "periodo": encuesta["periodo"],
+                  "carpeta": carpeta, "alumnas": [{"id": a["id"], "archivo": ip.nombre_de_archivo(a, ".pdf")}
+                                                  for a in alumnas]}
+        archivo = os.path.join(CARPETA_PERSONALIDAD, "pedido_pdf.json")
+        os.makedirs(CARPETA_PERSONALIDAD, exist_ok=True)
+        escribir_atomico(archivo, json.dumps(pedido, ensure_ascii=False))
+        orden = comando_webclass("personalidad", "--pdf", archivo)
+        self.estado.configure(text=f"Bajando {len(alumnas)} informe{'s' if len(alumnas) != 1 else ''} de WebClass…",
+                              fg=COLOR_TENUE)
+
+        def trabajo() -> list[dict]:
+            proceso = subprocess.run(orden, cwd=WEBCLASS, capture_output=True, text=True, encoding="utf-8",
+                                     errors="replace", timeout=SEGUNDOS_TOPE_REVISION + 10 * len(alumnas),
+                                     stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                     env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+            items = [i for i in map(parsear_item, proceso.stdout.splitlines()) if i]
+            if proceso.returncode and not items:
+                ultima = (proceso.stderr or proceso.stdout).strip().splitlines()[-1:]
+                raise RuntimeError((ultima[0] if ultima else "no respondió").removeprefix("Error: ")[:160])
+            return items
+
+        def listo(items, error) -> None:
+            hechos = [i for i in items or [] if i["estado"] == "hecho"]
+            if error is not None or not hechos:
+                motivo = str(error)[:160] if error else next((i["motivo"] for i in items or [] if i["motivo"]), "")
+                self.estado.configure(text=f"No pude bajar el informe de WebClass: {motivo or 'sin respuesta'}",
+                                      fg=COLOR_ERROR)
+                return
+            fallan = len(alumnas) - len(hechos)
+            self.estado.configure(text=f"✓ {len(hechos)} informe{'s' if len(hechos) != 1 else ''} PDF de WebClass "
+                                       "en Documentos" + (f" · {fallan} no se pudieron bajar" if fallan else ""),
+                                  fg=COLOR_OK if not fallan else COLOR_ALERTA_SUAVE)
+            try:
+                os.startfile(hechos[0]["detalle"] if len(alumnas) == 1 else carpeta)
             except OSError as exc:
                 registrar("no se pudo abrir el informe de personalidad", str(exc))
         self.en_segundo_plano(trabajo, listo)
@@ -5068,6 +5157,12 @@ class VentanaTickets(tk.Toplevel):
             opciones = [(p["clave"], p["texto"], p["detalle"]) for p in periodos_de_revision(self.hoy)]
             marcadas = {"ayer"}
             boton = "Diagnosticar"
+        # Un botón puede traer sus propios textos (p. ej. «Reducción de jornada», que sí escribe)
+        titulo = herramienta.get("selector_titulo") or titulo
+        ayuda = herramienta.get("selector_ayuda") or ayuda
+        boton = herramienta.get("selector_boton") or boton
+        if herramienta.get("selector_marcar") is not None:
+            marcadas = set(herramienta["selector_marcar"])
 
         cabecera = tk.Frame(self, bg=COLOR_FONDO)
         cabecera.pack(fill="x", padx=18, pady=(16, 2))
@@ -5107,10 +5202,11 @@ class VentanaTickets(tk.Toplevel):
         if self.selector != "meses":
             fila = tk.Frame(self, bg=COLOR_FONDO)
             fila.pack(fill="x", padx=18, pady=(8, 0))
-            tk.Label(fila, text="Además, este día (día/mes/año):", bg=COLOR_FONDO, fg=COLOR_TENUE,
-                     font=letra(9)).pack(side="left", padx=(0, 6))
+            tk.Label(fila, text=herramienta.get("selector_fecha", "Además, este día (día/mes/año):"),
+                     bg=COLOR_FONDO, fg=COLOR_TENUE, font=letra(9)).pack(side="left", padx=(0, 6))
             self.campo_fecha = tk.Entry(fila, textvariable=self.texto_fecha, bg=COLOR_BOTON,
-                                        fg=COLOR_TEXTO, bd=0, font=letra(10), width=12,
+                                        fg=COLOR_TEXTO, bd=0, font=letra(10),
+                                        width=22 if herramienta.get("selector_fecha") else 12,
                                         insertbackground=COLOR_TEXTO, highlightthickness=1,
                                         highlightbackground=COLOR_BOTON,
                                         highlightcolor=COLOR_ACENTO)
@@ -5118,6 +5214,36 @@ class VentanaTickets(tk.Toplevel):
             self.campo_fecha.pack(side="left", ipady=3)
             self.campo_fecha.bind("<KeyRelease>", lambda _e: self._actualizar())
             self.campo_fecha.bind("<Return>", lambda _e: self._aceptar())
+
+        # Con «selector_hora», solo los bloques que empiezan desde esa hora (vacío = todos los del día)
+        self.texto_hora = tk.StringVar(value=str(herramienta.get("selector_hora") or ""))
+        if herramienta.get("selector_hora") is not None:
+            fila_hora = tk.Frame(self, bg=COLOR_FONDO)
+            fila_hora.pack(fill="x", padx=18, pady=(8, 0))
+            tk.Label(fila_hora, text="Solo los bloques que empiezan desde las (hh:mm):", bg=COLOR_FONDO,
+                     fg=COLOR_TENUE, font=letra(9)).pack(side="left", padx=(0, 6))
+            campo_hora = tk.Entry(fila_hora, textvariable=self.texto_hora, bg=COLOR_BOTON, fg=COLOR_TEXTO,
+                                  bd=0, font=letra(10), width=7, insertbackground=COLOR_TEXTO,
+                                  highlightthickness=1, highlightbackground=COLOR_BOTON,
+                                  highlightcolor=COLOR_ACENTO)
+            estilo_campo(campo_hora)
+            campo_hora.pack(side="left", ipady=3)
+            campo_hora.bind("<KeyRelease>", lambda _e: self._actualizar())
+
+        # Con «selector_cursos», también se eligen los cursos (p. ej. la reducción de jornada de solo los 4° medios)
+        self.cursos: dict[str, tk.BooleanVar] = {}
+        if herramienta.get("selector_cursos"):
+            tk.Label(self, text="¿En qué cursos?", bg=COLOR_FONDO, fg=COLOR_TENUE, font=letra(9),
+                     anchor="w").pack(fill="x", padx=18, pady=(10, 0))
+            caja = tk.Frame(self, bg=COLOR_FONDO)
+            caja.pack(fill="x", padx=18)
+            for n, curso in enumerate(sorted(perfil_de_trabajo().get("curso_ids", {}))):
+                var = tk.BooleanVar(value=True)
+                self.cursos[curso] = var
+                tk.Checkbutton(caja, text=curso, variable=var, command=self._actualizar, bg=COLOR_FONDO,
+                               fg=COLOR_TEXTO, selectcolor=COLOR_BOTON, activebackground=COLOR_FONDO,
+                               activeforeground=COLOR_TEXTO, font=letra(10)).grid(row=n // 5, column=n % 5,
+                                                                                  sticky="w", padx=(0, 10))
 
         self.resumen = tk.Label(self, text="", bg=COLOR_FONDO, fg=COLOR_TEXTO,
                                 font=letra(10, "bold"), anchor="w", justify="left",
@@ -5146,10 +5272,32 @@ class VentanaTickets(tk.Toplevel):
             return ",".join(ordenadas), "Buscaré clases pendientes de: " + ", ".join(
                 textos[c] for c in ordenadas) + "."
         dias = dias_de_periodos(marcadas, self.hoy, self.texto_fecha.get())
-        return formatear_fechas(dias), (
-            f"Revisaré {len(dias)} día{'s' if len(dias) != 1 else ''} hábil"
-            f"{'es' if len(dias) != 1 else ''} ({dias[0]:%d/%m/%Y}"
-            + (f" al {dias[-1]:%d/%m/%Y})." if dias[0] != dias[-1] else ")."))
+        frase = (f"Revisaré {len(dias)} día{'s' if len(dias) != 1 else ''} hábil"
+                 f"{'es' if len(dias) != 1 else ''} ({dias[0]:%d/%m/%Y}"
+                 + (f" al {dias[-1]:%d/%m/%Y})" if dias[0] != dias[-1] else ")"))
+        if self.cursos:
+            elegidos = self._cursos_elegidos()
+            if not elegidos:
+                raise ValueError("Marca al menos un curso.")
+            frase += (", en todos tus cursos" if len(elegidos) == len(self.cursos)
+                      else ", solo en " + ", ".join(elegidos))
+        hora = self._hora()
+        if hora:
+            frase += f", bloques desde las {hora}"
+        return formatear_fechas(dias), frase + "."
+
+    def _hora(self) -> str:
+        """La hora escrita como HH:MM ('' si está vacía). ValueError si no se entiende."""
+        texto = self.texto_hora.get().strip()
+        if not texto:
+            return ""
+        m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", texto)
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+            raise ValueError("Escribe la hora así: 12:50.")
+        return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+    def _cursos_elegidos(self) -> list[str]:
+        return [c for c, var in self.cursos.items() if var.get()]
 
     def _actualizar(self) -> None:
         marcadas = self.lista.marcadas()
@@ -5171,8 +5319,12 @@ class VentanaTickets(tk.Toplevel):
             self.aviso.configure(text=str(exc))
             return
         base = self.herramienta
-        nuevo = {**base, "tipo": "webclass",
-                 "destino": base.get("destino", "").replace("{valor}", valor)}
+        destino = base.get("destino", "").replace("{valor}", valor)
+        if self.cursos and len(self._cursos_elegidos()) < len(self.cursos):
+            destino += " --cursos " + ",".join(self._cursos_elegidos())
+        if self._hora():
+            destino += " --desde-hora " + self._hora()
+        nuevo = {**base, "tipo": "webclass", "destino": destino}
         maestra = self.maestra
         self.destroy()
         if base.get("vista_previa"):

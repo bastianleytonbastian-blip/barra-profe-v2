@@ -194,7 +194,8 @@ def planificador_en_botones(personal: str | None = None) -> bool:
 
 # Botones de la plantilla que se suman a la copia personal si faltan. «Planificar» y «Planificar en bloque» también:
 # quien instaló antes de que existieran (o los perdió) nunca los recibía, porque solo se convertía uno que ya estuviera.
-BOTONES_NUEVOS = ("Planificar", "Planificar en bloque", "Escala de notas", "Días sin clases", "Informe de personalidad")
+BOTONES_NUEVOS = ("Planificar", "Planificar en bloque", "Escala de notas", "Días sin clases", "Informe de personalidad",
+                  "Reducción de jornada")
 
 
 def botones_nuevos_en_propios(personal: str | None = None) -> list[str]:
@@ -220,8 +221,11 @@ def botones_nuevos_en_propios(personal: str | None = None) -> list[str]:
         boton = next((b for b in modelo if b.get("nombre") == nombre), None)
         if boton is None or nombre in tienen:
             continue
-        anterior = modelo[modelo.index(boton) - 1].get("nombre") if modelo.index(boton) else None
-        lugar = next((i + 1 for i, b in enumerate(botones) if b.get("nombre") == anterior), len(botones))
+        # Después del botón más cercano de los que lo anteceden en la plantilla y el docente ya tiene (el inmediato
+        # puede ser otro botón nuevo que todavía no le llega).
+        anteriores = [b.get("nombre") for b in reversed(modelo[:modelo.index(boton)])]
+        lugar = next((i + 1 for anterior in anteriores for i, b in enumerate(botones) if b.get("nombre") == anterior),
+                     len(botones))
         botones.insert(lugar, boton)
         agregados.append(nombre)
     if not agregados:

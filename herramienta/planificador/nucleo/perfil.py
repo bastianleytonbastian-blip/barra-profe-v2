@@ -29,6 +29,7 @@ class Perfil:
     tratamiento_docente: str = "el profesor"           # cómo se nombra al docente en el texto
     apertura_fija: str = ""                            # primera línea del Inicio (ej. un lema institucional); vacío = ninguna
     enfoque_pedagogico: str = ""                       # marco teórico o enfoque que la IA debe seguir (texto libre)
+    normas_evaluacion: str = ""                        # normas del reglamento que se recuerdan en una clase de prueba
     actividades_extra: list = field(default_factory=list)  # [{"nombre", "curso", "minutos", "descripcion"}]
     duracion_defecto: int = 90                         # minutos de un bloque de clase
     ruta_logo: str = ""                                # nombre del archivo del logo, dentro de la carpeta personal (opcional)

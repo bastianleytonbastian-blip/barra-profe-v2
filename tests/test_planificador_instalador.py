@@ -68,7 +68,8 @@ class BotonesDeCadaDocente(unittest.TestCase):
         antes = leer_personal(self.tmp)[1]
         self.assertFalse(en_silencio(instalar.planificador_en_botones, personal=self.tmp))
         self.assertEqual(en_silencio(instalar.botones_nuevos_en_propios, personal=self.tmp),
-                         ["Escala de notas", "Días sin clases", "Informe de personalidad"])
+                         ["Escala de notas", "Días sin clases", "Informe de personalidad",
+                          "Reducción de jornada"])
         self.assertEqual(en_silencio(instalar.botones_nuevos_en_propios, personal=self.tmp), [])
         self.assertEqual(en_silencio(instalar.botones_retirados_de_propios, personal=self.tmp), ["Mensajes del equipo"])
         self.assertEqual(en_silencio(instalar.botones_retirados_de_propios, personal=self.tmp), [])
@@ -126,7 +127,9 @@ class BotonesDeCadaDocente(unittest.TestCase):
         escribir_personal(self.tmp, botones)
         en_silencio(instalar.botones_nuevos_en_propios, personal=self.tmp)
         nombres = self.nombres()
-        self.assertEqual(nombres[nombres.index("Días sin clases") - 1], "Registrar libro pendiente")
+        # Como en la plantilla: «Reducción de jornada» entre los dos, aunque llegaron en la misma actualización
+        i = nombres.index("Días sin clases")
+        self.assertEqual(nombres[i - 2:i], ["Registrar libro pendiente", "Reducción de jornada"])
         nuevo = next(b for b in leer_personal(self.tmp)[0] if b["nombre"] == "Días sin clases")
         self.assertEqual(nuevo["tipo"], "sin-clases")
 
