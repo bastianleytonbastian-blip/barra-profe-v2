@@ -53,14 +53,12 @@ def entrar(rut: str, password: str):
     iduser = re.search(r'id="iduser"[^>]*value="([^"]*)"', pagina)
     if not iduser:
         raise RuntimeError("Entré, pero no pude leer tu id de usuario. ¿Es un perfil de profesor?")
-    entrada = s.post(f"{WEBICP}/loginFromWebclass",
-                     data={"username": w.usuario_del_libro(s, rut), "module": "/classbook"},
-                     headers=w.HEADERS, timeout=120)
+    entrada, como = w.entrar_al_libro(s, rut)
     resp = s.get(f"{WEBICP}/portada-profesor", headers=w.HEADERS, timeout=120)
     portada = resp.text
     token = re.search(r'name="csrf-token" content="([^"]+)"', portada)
     if not token:
-        raise RuntimeError(w.por_que_no_entro(resp, portada, entrada))
+        raise RuntimeError(w.por_que_no_entro(resp, portada, entrada, como))
     # El id del colegio viene en los datos de los cursos del libro, escapados.
     libro = html.unescape(s.get(f"{WEBICP}/classbook", headers=w.HEADERS, timeout=120).text)
     colegio = re.search(r'"colegio":(\d+)', libro)

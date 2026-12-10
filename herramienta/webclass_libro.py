@@ -54,14 +54,11 @@ def sesion_libro(perfil: dict):
     w.verificar_sesion(s, perfil.get("nombre") or perfil["rut"], perfil["iduser"])
     s.get(f"{w.BASE}/home/planificacion/index.php", params={"wc": 1},
           headers=w.HEADERS, timeout=90)
-    entrada = s.post(f"{WEBICP}/loginFromWebclass",
-                     data={"username": w.usuario_del_libro(s, perfil["rut"]),
-                           "module": "/classbook"},
-                     headers=w.HEADERS, timeout=120)
+    entrada, como = w.entrar_al_libro(s, perfil["rut"])
     resp = s.get(f"{WEBICP}/portada-profesor", headers=w.HEADERS, timeout=120)
     m = re.search(r'name="csrf-token" content="([^"]+)"', resp.text)
     if not m:
-        raise RuntimeError(w.por_que_no_entro(resp, resp.text, entrada))
+        raise RuntimeError(w.por_que_no_entro(resp, resp.text, entrada, como))
     return s, m.group(1)
 
 

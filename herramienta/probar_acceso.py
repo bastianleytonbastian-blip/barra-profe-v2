@@ -81,19 +81,20 @@ def main() -> None:
     print("   -> Subir recursos y asignar clases pueden funcionar.")
 
     paso(3, "Entrando al libro de clases (es otro sistema)…")
-    usuario = w.usuario_del_libro(s, rut)
-    print(f"   Usuario con que Webclass entra al libro: {usuario}")
-    if usuario != rut.split("-")[0]:
-        print("   (ojo: no es tu RUT. Pasa cuando la persona tiene más de una cuenta.)")
-    entrada = s.post(f"{WEBICP}/loginFromWebclass",
-                     data={"username": usuario, "module": "/classbook"},
-                     headers=w.HEADERS, timeout=120)
+    entrada, como = w.entrar_al_libro(s, rut)
+    if not como["formulario"]:
+        print("   (no encontré el botón del libro en tu portada: entro con el RUT.)")
+    elif not como["usuario_es_rut"]:
+        print("   (ojo: Webclass entra al libro con un usuario que no es tu RUT. Pasa cuando la persona "
+              "tiene más de una cuenta.)")
+    print("   Webclass firmó la entrada (dice cuál de tus cuentas usar)." if como["firmado"]
+          else "   Webclass no firmó la entrada: se usa el formulario tal cual (normal con una sola cuenta).")
     print(f"   loginFromWebclass respondió HTTP {entrada.status_code}.")
     resp = s.get(f"{WEBICP}/portada-profesor", headers=w.HEADERS, timeout=120)
     token = re.search(r'name="csrf-token" content="([^"]+)"', resp.text)
     if not token:
         print("   FALLÓ:")
-        for linea in w.por_que_no_entro(resp, resp.text, entrada).splitlines():
+        for linea in w.por_que_no_entro(resp, resp.text, entrada, como).splitlines():
             print(f"     {linea}")
         print("\n   El libro de clases no va a funcionar para esta cuenta, pero lo")
         print("   demás (recursos y asignación) sí, si el paso 2 salió bien.")

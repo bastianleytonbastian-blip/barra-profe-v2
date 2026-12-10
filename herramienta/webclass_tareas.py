@@ -924,28 +924,106 @@ def unidades_nuevas(perfil_nombre: str, perfil: dict, cursos: set[str] | None = 
     return nuevas, en_vivo
 
 
-def usuario_del_libro(session: requests.Session, rut: str) -> str:
-    """El nombre de usuario con que se entra al libro de clases (webicp2).
+WEBICP = "https://webicp2.webescuela.cl"
+MODULO_LIBRO = "/classbook"
+CAMPOS_FIRMA = ("idusuario", "vence", "firma")
 
-    No se calcula: lo pone el propio Webclass en un formulario oculto de la
-    portada del profesor, que es el que usa el botón del menú. Casi siempre es
-    el RUT sin dígito verificador, pero no cuando la persona tiene más de una
-    cuenta —una ex-alumna a la que después le crean perfil de profesora—:
-    ahí el username es otro, y deducirlo del RUT manda al usuario equivocado.
+
+def _atributo(etiqueta: str, nombre: str) -> str | None:
+    m = re.search(rf'\b{re.escape(nombre)}\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))', etiqueta, re.I)
+    if not m:
+        return None
+    return html.unescape(next(g for g in m.groups() if g is not None))
+
+
+def formulario_del_libro(pagina: str, modulo: str = MODULO_LIBRO) -> dict | None:
+    """El formulario oculto con que el botón del menú entra a un módulo del libro (webicp2).
+
+    Lo arma el propio Webclass en la portada del profesor: ahí viene el username con que se entra al libro (casi
+    siempre el RUT sin dígito, pero no siempre cuando la persona tiene más de una cuenta) y, desde diciembre de 2026,
+    también el token para pedir la firma (idusuario/vence/firma en blanco y desactivados, más data-lw-token).
+    Devuelve {"campos": lo que el navegador enviaría tal cual, "token": data-lw-token} o None.
+    """
+    candidatos = []
+    for f in re.finditer(r"<form\b([^>]*)>(.*?)</form>", pagina or "", re.S | re.I):
+        if "loginfromwebclass" not in (_atributo(f.group(1), "action") or "").lower():
+            continue
+        campos, token = {}, ""
+        for etiqueta in re.findall(r"<input\b[^>]*>", f.group(2), re.I):
+            nombre = _atributo(etiqueta, "name")
+            if nombre in CAMPOS_FIRMA:
+                token = token or (_atributo(etiqueta, "data-lw-token") or "")
+                continue                     # van vacíos y desactivados: solo se envían si hay firma
+            if nombre and not re.search(r"\bdisabled\b", etiqueta, re.I) and nombre not in campos:
+                campos[nombre] = _atributo(etiqueta, "value") or ""
+        if campos.get("username"):
+            candidatos.append({"campos": campos, "token": token})
+    exacto = [c for c in candidatos if c["campos"].get("module", "").strip() == modulo]
+    if exacto:
+        return exacto[0]
+    # Otro módulo sirve para saber el username, pero no se mandan sus campos (anio, origen…) al libro.
+    return {"campos": {"username": candidatos[0]["campos"]["username"]}, "token": candidatos[0]["token"]} \
+        if candidatos else None
+
+
+def firma_del_libro(session: requests.Session, modulo: str, token: str) -> dict | None:
+    """Pide a Webclass la firma que le dice al libro con cuál cuenta entrar, como lo hace loginWebclass.js.
+
+    Con una sola cuenta Webclass suele contestar {"firma": null} y el formulario se manda tal cual; para quien tiene
+    más de una (ex-alumna y profesora con el mismo RUT) la firma es lo que evita que el libro tome la otra.
+    """
+    if not token:
+        return None
+    origen = BASE.split("/sistema")[0]
+    try:
+        r = session.post(f"{BASE}/utils/firmaLoginWebclass.php", data={"module": modulo, "token": token},
+                         headers={**HEADERS, "Origin": origen,      # sin Origin/Referer el servidor responde 403
+                                  "Referer": f"{BASE}/home/portada_profesor.php"}, timeout=90)
+        datos = r.json() if r.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        return None
+    if not isinstance(datos, dict) or not datos.get("firma"):
+        return None
+    if not all(datos.get(c) not in (None, "") for c in ("idusuario", "vence", "username")):
+        return None
+    return datos
+
+
+def entrar_al_libro(session: requests.Session, rut: str, modulo: str = MODULO_LIBRO):
+    """Lo mismo que el botón «Libro de clases» de Webclass: lee el formulario de la portada, pide la firma y entra.
+
+    Devuelve (respuesta de loginFromWebclass, detalle). detalle dice cómo se entró, para el diagnóstico.
     """
     try:
-        pagina = session.get(f"{BASE}/home/portada_profesor.php",
-                             headers=HEADERS, timeout=90).text
-        m = re.search(r'loginFromWebclass"[^>]*>\s*<input\s+name="username"\s+value="([^"]+)"',
-                      pagina)
-        if m:
-            return m.group(1)
+        pagina = session.get(f"{BASE}/home/portada_profesor.php", headers=HEADERS, timeout=90).text
     except requests.RequestException:
-        pass
-    return rut.split("-")[0]
+        pagina = ""
+    formulario = formulario_del_libro(pagina, modulo)
+    datos = {"username": rut.split("-")[0], "module": modulo}
+    firma = None
+    if formulario:
+        datos.update(formulario["campos"])
+        datos["module"] = (datos.get("module") or modulo).strip()
+        firma = firma_del_libro(session, datos["module"], formulario["token"])
+    if firma:
+        datos.update({c: firma[c] for c in CAMPOS_FIRMA}, username=firma["username"])
+    detalle = {"formulario": bool(formulario), "token": bool(formulario and formulario["token"]),
+               "firmado": bool(firma), "usuario_es_rut": str(datos["username"]) == rut.split("-")[0]}
+    resp = session.post(f"{WEBICP}/loginFromWebclass", data=datos, headers=HEADERS, timeout=120)
+    return resp, detalle
 
 
-def por_que_no_entro(resp, portada: str, resp_login=None) -> str:
+def usuario_del_libro(session: requests.Session, rut: str) -> str:
+    """El username del formulario del libro en la portada del profesor (si no aparece, el RUT sin dígito)."""
+    try:
+        pagina = session.get(f"{BASE}/home/portada_profesor.php", headers=HEADERS, timeout=90).text
+    except requests.RequestException:
+        pagina = ""
+    formulario = formulario_del_libro(pagina)
+    return formulario["campos"]["username"] if formulario else rut.split("-")[0]
+
+
+def por_que_no_entro(resp, portada: str, resp_login=None, detalle: dict | None = None) -> str:
     """Explica, con lo que devolvió Webclass, por qué no se llegó al libro.
 
     El libro de clases (webicp2) es un sistema aparte del de planificaciones:
@@ -957,9 +1035,15 @@ def por_que_no_entro(resp, portada: str, resp_login=None) -> str:
     y el problema está ahí, no en la portada.
     """
     rastro = os.path.join(carpeta_datos(), "diagnostico_libro.html")
+    si_no = {True: "sí", False: "no"}
+    como = ("" if detalle is None else
+            "<!-- cómo se entró: formulario del libro en la portada: "
+            f"{si_no[bool(detalle.get('formulario'))]}; token de firma: {si_no[bool(detalle.get('token'))]}; "
+            f"Webclass firmó la entrada: {si_no[bool(detalle.get('firmado'))]}; "
+            f"usuario enviado = RUT: {si_no[bool(detalle.get('usuario_es_rut'))]} -->\n")
     try:
         with open(rastro, "w", encoding="utf-8") as f:
-            f.write("<!-- loginFromWebclass: "
+            f.write(como + "<!-- loginFromWebclass: "
                     f"HTTP {getattr(resp_login, 'status_code', '?')} -->\n"
                     f"{getattr(resp_login, 'text', '')}\n"
                     f"<!-- portada-profesor: HTTP {resp.status_code} {resp.url} -->\n"
@@ -978,6 +1062,11 @@ def por_que_no_entro(resp, portada: str, resp_login=None) -> str:
                  "Suele pasar cuando el usuario con que se entra al libro no es el "
                  "mismo con que se entró a Webclass: por ejemplo si esa persona "
                  "tiene más de un perfil (ex-alumna y profesora) con el mismo RUT.")
+        if detalle is not None and not detalle.get("formulario"):
+            causa += " No encontré en la portada el botón del libro, así que entré con el RUT."
+        elif detalle is not None and not detalle.get("firmado"):
+            causa += (" Webclass no firmó la entrada (esa firma es la que le dice al libro cuál de las cuentas "
+                      "usar), así que entré con el usuario del formulario, sin firma.")
     elif "password" in texto or "contrase" in texto or "iniciar sesi" in texto:
         causa = ("el libro devolvió su propia pantalla de inicio de sesión. Esa cuenta "
                  "entra a Webclass pero no tiene habilitado el módulo Libro de Clases: "

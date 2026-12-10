@@ -124,5 +124,97 @@ class Login(unittest.TestCase):
             w.login(s, "20111222-3", CLAVE)
 
 
+FIRMA_VACIA = ('<input type="hidden" name="idusuario" value="" disabled><input type="hidden" name="vence" value="" '
+               'disabled><input type="hidden" name="firma" value="" disabled data-lw-token="tok123abc">')
+PORTADA = f"""<form method="POST" name="webicp" action="https://webicp2.webescuela.cl/loginFromWebclass">{FIRMA_VACIA}
+<script src="/sistema/webclass/js/loginWebclass.js?v=1"></script>   <input name="username" value="20111222" hidden>
+</form>
+<form method="POST" name="informeHogarform" style="display: none;"
+      action="https://webicp2.webescuela.cl/loginFromWebclass">{FIRMA_VACIA}  <input name="anio" value="2026" hidden>
+  <input name="username" value="20111222" hidden>
+  <input name="module" value="/homeReport/2026" hidden>
+</form>
+<form method="POST" name="classbook" action="https://webicp2.webescuela.cl/loginFromWebclass" style='display:none;'>{FIRMA_VACIA}
+    <input name="username" value="20111222" hidden>
+    <input name="module" value="/classbook" hidden>
+</form>"""
+
+
+class SesionDelLibro:
+    """Portada con los formularios del libro, firmaLoginWebclass y loginFromWebclass."""
+
+    def __init__(self, portada=PORTADA, firma=None, estado_firma=200):
+        self.portada, self.firma, self.estado_firma = portada, firma, estado_firma
+        self.posts = []
+
+    def get(self, url, **_k):
+        return mock.Mock(text=self.portada if "portada_profesor.php" in url else "", status_code=200)
+
+    def post(self, url, data=None, headers=None, **_k):
+        self.posts.append((url, dict(data or {}), dict(headers or {})))
+        if "firmaLoginWebclass" in url:
+            return mock.Mock(status_code=self.estado_firma, json=lambda: self.firma)
+        return mock.Mock(status_code=200, text="")
+
+    def enviado_al_libro(self):
+        return [d for u, d, _h in self.posts if u.endswith("/loginFromWebclass")]
+
+
+class EntradaAlLibro(unittest.TestCase):
+    """Webclass agregó idusuario/vence/firma (vacíos) y loginWebclass.js, que pide la firma antes de enviar."""
+
+    def test_lee_el_formulario_del_libro_con_los_campos_nuevos(self):
+        f = w.formulario_del_libro(PORTADA)
+        self.assertEqual(f["campos"], {"username": "20111222", "module": "/classbook"},
+                         "el del libro, no el del informe al hogar; sin los campos de firma desactivados")
+        self.assertEqual(f["token"], "tok123abc")
+
+    def test_otro_modulo_solo_aporta_el_usuario(self):
+        sin_libro = PORTADA.split('<form method="POST" name="classbook"')[0].replace("20111222", "20111222b")
+        self.assertEqual(w.formulario_del_libro(sin_libro)["campos"], {"username": "20111222b"})
+        self.assertIsNone(w.formulario_del_libro("<form action='/otra'><input name='username' value='1'></form>"))
+
+    def test_usuario_del_libro_vuelve_a_leer_el_formulario(self):
+        s = SesionDelLibro(PORTADA.replace("20111222", "20111222b"))
+        self.assertEqual(w.usuario_del_libro(s, "20111222-3"), "20111222b")
+
+    def test_con_firma_entra_con_la_cuenta_que_dice_webclass(self):
+        s = SesionDelLibro(firma={"idusuario": 3500001, "vence": 1765400000, "firma": "abc", "username": "20111222p"})
+        _resp, como = w.entrar_al_libro(s, "20111222-3")
+        url, pedido, cabeceras = s.posts[0]
+        self.assertTrue(url.endswith("/utils/firmaLoginWebclass.php"))
+        self.assertEqual(pedido, {"module": "/classbook", "token": "tok123abc"})
+        self.assertIn("Referer", cabeceras, "sin Origin/Referer el servidor responde 403")
+        self.assertEqual(s.enviado_al_libro(), [{"username": "20111222p", "module": "/classbook",
+                                                 "idusuario": 3500001, "vence": 1765400000, "firma": "abc"}])
+        self.assertEqual(como, {"formulario": True, "token": True, "firmado": True, "usuario_es_rut": False})
+
+    def test_sin_firma_manda_el_formulario_tal_cual(self):
+        for firma, estado in (({"firma": None}, 200), (None, 403), ({"firma": "x"}, 200)):  # el último: incompleta
+            s = SesionDelLibro(PORTADA.replace('value="20111222"', 'value="20111222b"'), firma, estado)
+            _resp, como = w.entrar_al_libro(s, "20111222-3")
+            self.assertEqual(s.enviado_al_libro(), [{"username": "20111222b", "module": "/classbook"}])
+            self.assertFalse(como["firmado"])
+
+    def test_sin_formulario_entra_con_el_rut_como_antes(self):
+        s = SesionDelLibro("<html>otra portada</html>")
+        _resp, como = w.entrar_al_libro(s, "20111222-3")
+        self.assertEqual([u for u, _d, _h in s.posts], ["https://webicp2.webescuela.cl/loginFromWebclass"],
+                         "sin token no se pide firma")
+        self.assertEqual(s.enviado_al_libro(), [{"username": "20111222", "module": "/classbook"}])
+        self.assertFalse(como["formulario"])
+
+    def test_el_diagnostico_cuenta_como_se_entro(self):
+        tmp = tempfile.mkdtemp()
+        portada = '<script>location.href="https://x/sistema/webclass/home/portada_profesor.php"</script>'
+        resp = mock.Mock(status_code=200, url="https://webicp2.webescuela.cl/portada-profesor")
+        como = {"formulario": True, "token": True, "firmado": False, "usuario_es_rut": True}
+        with mock.patch.object(w, "carpeta_datos", lambda: tmp):
+            texto = w.por_que_no_entro(resp, portada, None, como)
+        self.assertIn("no firmó", texto)
+        with open(os.path.join(tmp, "diagnostico_libro.html"), encoding="utf-8") as f:
+            self.assertIn("Webclass firmó la entrada: no", f.read())
+
+
 if __name__ == "__main__":
     unittest.main()

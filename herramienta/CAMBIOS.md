@@ -3,6 +3,13 @@
 Regla: cada cambio que se reparta sube el número de `VERSION` y agrega una línea aquí.
 Formato del número: MAYOR.MENOR.PARCHE (MAYOR: cambia cómo se usa · MENOR: función nueva · PARCHE: arreglo).
 
+## 2.13.1
+- Arreglo: con dos cuentas en WebClass (profesora y antigua alumna) el libro de clases devolvía al sistema antiguo
+  («el libro nuevo no tomó la sesión»). WebClass cambió cómo se entra al libro: ahora pide una firma que le dice cuál de
+  las cuentas usar, y la barra se la saltaba y entraba solo con el RUT. Ahora entra igual que el botón «Libro de clases»
+  de WebClass: con la firma cuando WebClass la da y, si no, con el usuario de su propio formulario. Si aun así falla,
+  datos\diagnostico_libro.html dice cómo entró la barra.
+
 ## 2.13.0
 - Arreglo: quien tiene dos cuentas en WebClass con el mismo RUT (la de profesora y una antigua de cuando era alumna) no
   podía agendar clases ni registrar el libro: WebClass pide elegir cuenta y la barra lo tomaba como «Login fallido».
