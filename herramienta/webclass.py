@@ -16,6 +16,7 @@ webclass.exe no necesita tener Python instalado.
     webclass.exe observar --datos obs.json   registra una observación a varias alumnas
     webclass.exe personalidad --curso 5BA --salida p.json   lee el informe de personalidad del curso
     webclass.exe firmas                revisa qué quedó sin firmar hoy
+    webclass.exe firmar --fechas …     firma bloques con el código de tu autenticador
 
 Cada subcomando acepta sus propias opciones: `webclass.exe asignar --ayuda`.
 """
@@ -33,6 +34,7 @@ import horario_semana
 import instalar
 import probar_acceso
 import subir_carpeta
+import webclass_firmar
 import webclass_libro
 import webclass_observaciones
 import webclass_personalidad
@@ -54,6 +56,7 @@ ORDENES = {
     "planificar": (webclass_planificacion, "Crea clases en bloque, importa planillas y marca OA/DUA"),
     "correo": (correo_pie, "Envía guías al equipo PIE por correo"),
     "firmas": (estado_firmas, "Revisa qué quedó sin firmar hoy"),
+    "firmar": (webclass_firmar, "Firma bloques del libro con el código de tu autenticador"),
 }
 
 

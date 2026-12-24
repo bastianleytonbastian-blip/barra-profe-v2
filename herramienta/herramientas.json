@@ -165,6 +165,22 @@
   },
   {
     "grupo": "Webclass",
+    "nombre": "Firmar pendientes",
+    "icono": "🖋️",
+    "tipo": "periodos",
+    "selector": "periodos",
+    "selector_titulo": "¿De qué días firmo?",
+    "selector_ayuda": "Marca los días. Verás tus bloques sin firmar y eliges cuáles firmar. La firma la das tú: cuando haga falta, la barra te pide el código de tu autenticador (Firma Digital Simple del Mineduc) y no lo guarda. Solo se firman bloques con OA, leccionario y asistencia registrados.",
+    "selector_boton": "Ver lo que falta firmar",
+    "selector_marcar": ["esta_semana", "semana_anterior"],
+    "destino": "firmar --fechas {valor}",
+    "vista_previa": "simular",
+    "pide_codigo": true,
+    "ayuda": "Firma tus bloques del libro con el código de tu autenticador",
+    "confirmar": "Firma en el libro de clases los bloques que marques, con el código de tu autenticador. La barra te lo pide cuando hace falta y no lo guarda.\n\n¿Seguir?"
+  },
+  {
+    "grupo": "Webclass",
     "nombre": "Escala de notas",
     "icono": "🧮",
     "tipo": "url",

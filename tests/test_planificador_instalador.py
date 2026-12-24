@@ -69,7 +69,7 @@ class BotonesDeCadaDocente(unittest.TestCase):
         self.assertFalse(en_silencio(instalar.planificador_en_botones, personal=self.tmp))
         self.assertEqual(en_silencio(instalar.botones_nuevos_en_propios, personal=self.tmp),
                          ["Escala de notas", "Días sin clases", "Informe de personalidad",
-                          "Reducción de jornada"])
+                          "Reducción de jornada", "Firmar pendientes"])
         self.assertEqual(en_silencio(instalar.botones_nuevos_en_propios, personal=self.tmp), [])
         self.assertEqual(en_silencio(instalar.botones_retirados_de_propios, personal=self.tmp), ["Mensajes del equipo"])
         self.assertEqual(en_silencio(instalar.botones_retirados_de_propios, personal=self.tmp), [])

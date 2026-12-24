@@ -746,7 +746,7 @@ def abrir(herramienta: dict, maestra: tk.Misc | None = None) -> None:
             # Una herramienta de Webclass por su subcomando: sirve igual con el
             # .exe empaquetado o con los scripts sueltos.
             Consola(maestra, nombre, comando_webclass(*partes_de_comando(destino), *extra),
-                    WEBCLASS, icono)
+                    WEBCLASS, icono, entrada=bool(herramienta.get("pide_codigo")))
         elif tipo == "webclass-confirmar":
             # Igual que el anterior, pero preguntando antes. Solo para lo que
             # escribe mucho de una vez, como asignar dos meses de clases.
@@ -1017,6 +1017,79 @@ class Pestanas(tk.Frame):
             ventana.after_idle(lambda: ventana.colocar(ventana.winfo_y()))
 
 
+class VentanaCodigo(tk.Toplevel):
+    """El código de 6 dígitos del autenticador, cuando una herramienta lo pide para firmar el libro («##CODIGO»).
+
+    El código va directo a la herramienta y no se guarda ni se anota en ningún lado. `responder(código)` se llama una
+    sola vez: con los 6 dígitos o con «» si el docente no quiere seguir firmando (o cierra la ventana).
+    """
+
+    ANCHO = 400
+
+    def __init__(self, maestra, mensaje: str, quedan: int, responder):
+        super().__init__(maestra)
+        self.responder = responder
+        self._respondida = False
+        self.title("Firma del libro")
+        self.configure(bg=COLOR_FONDO)
+        self.attributes("-topmost", True)
+        self.resizable(False, False)
+        tk.Label(self, text="Código de tu autenticador", bg=COLOR_FONDO, fg=COLOR_TEXTO,
+                 font=letra(13, "bold"), anchor="w").pack(fill="x", padx=18, pady=(16, 2))
+        tk.Label(self, text=mensaje, bg=COLOR_FONDO, fg=COLOR_TENUE, font=letra(9), anchor="w", justify="left",
+                 wraplength=self.ANCHO - 36).pack(fill="x", padx=18)
+        if quedan:
+            tk.Label(self, text=f"Quedan {quedan} bloque{'s' if quedan != 1 else ''} por firmar.", bg=COLOR_FONDO,
+                     fg=COLOR_TEXTO, font=letra(9), anchor="w").pack(fill="x", padx=18, pady=(6, 0))
+        self.texto = tk.StringVar()
+        self.campo = tk.Entry(self, textvariable=self.texto, bg=COLOR_BOTON, fg=COLOR_TEXTO, bd=0, width=10,
+                              font=letra(18, "bold"), justify="center", insertbackground=COLOR_TEXTO,
+                              highlightthickness=1, highlightbackground=COLOR_BOTON, highlightcolor=COLOR_ACENTO)
+        estilo_campo(self.campo)
+        self.campo.pack(padx=18, pady=(12, 4), ipady=4)
+        self.aviso = tk.Label(self, text="", bg=COLOR_FONDO, fg=COLOR_ERROR, font=letra(9), anchor="w")
+        self.aviso.pack(fill="x", padx=18)
+        pie = tk.Frame(self, bg=COLOR_FONDO)
+        pie.pack(fill="x", padx=18, pady=(8, 16))
+        boton_texto(pie, "Firmar", self._aceptar, principal=True).pack(side="right")
+        boton_texto(pie, "No firmar más", self._no_seguir).pack(side="right", padx=(0, 8))
+        # Con una tecla (también al pegar) y no con trace_add: la traza deja un ciclo con Tcl que nunca se libera.
+        self.campo.bind("<KeyRelease>", lambda _e: self._limpiar())
+        self.campo.bind("<Return>", lambda _e: self._aceptar())
+        self.bind("<Escape>", lambda _e: self._no_seguir())
+        self.protocol("WM_DELETE_WINDOW", self._no_seguir)
+        # Si se cierra junto con la consola (o de cualquier otra forma), la herramienta no se queda esperando.
+        self.bind("<Destroy>", lambda e: self._responder("") if e.widget is self else None)
+        colocar_junto_a_la_barra(self, maestra)
+        self.lift()
+        self.campo.focus_force()
+
+    def _limpiar(self) -> None:
+        """Solo números, y como mucho 6 (también si se pega «123 456»)."""
+        limpio = re.sub(r"\D", "", self.texto.get())[:6]
+        if limpio != self.texto.get():
+            self.texto.set(limpio)
+        self.aviso.configure(text="")
+
+    def _responder(self, codigo: str) -> None:
+        if self._respondida:
+            return
+        self._respondida = True
+        self.responder(codigo)
+
+    def _aceptar(self) -> None:
+        codigo = self.texto.get()
+        if not re.fullmatch(r"\d{6}", codigo):
+            self.aviso.configure(text="Son 6 números: los que muestra ahora tu autenticador.")
+            return
+        self._responder(codigo)
+        self.destroy()
+
+    def _no_seguir(self) -> None:
+        self._responder("")
+        self.destroy()
+
+
 class Consola(tk.Toplevel):
     """Ventana de actividad: corre una herramienta y cuenta cómo va.
 
@@ -1032,9 +1105,12 @@ class Consola(tk.Toplevel):
     ALTO_DETALLE = 500
 
     def __init__(self, maestra, titulo: str, comando: list[str],
-                 carpeta: str | None = None, icono: str = "", al_terminar=None):
+                 carpeta: str | None = None, icono: str = "", al_terminar=None, entrada: bool = False):
         super().__init__(maestra)
         self.al_terminar = al_terminar           # se llama con el resultado cuando el script termina
+        # Con `entrada` la herramienta puede pedir el código del autenticador («##CODIGO»): se le contesta por su
+        # entrada. Las demás la tienen cerrada, para que nunca se queden esperando una respuesta.
+        self.entrada = entrada
         self.title(titulo)
         self.configure(bg=COLOR_FONDO)
         self.geometry(f"{self.ANCHO_VENTANA}x{self.ALTO_COMPACTO}")
@@ -1261,9 +1337,9 @@ class Consola(tk.Toplevel):
 
     def _reintentar(self) -> None:
         maestra, titulo, comando = self.maestra, self.titulo, self.comando
-        carpeta, icono = self.carpeta, self.icono
+        carpeta, icono, entrada = self.carpeta, self.icono, self.entrada
         self.destroy()
-        Consola(maestra, titulo, comando, carpeta, icono)
+        Consola(maestra, titulo, comando, carpeta, icono, entrada=entrada)
 
     def _abrir_registro(self) -> None:
         try:
@@ -1286,7 +1362,8 @@ class Consola(tk.Toplevel):
         try:
             proceso = subprocess.Popen(
                 self.comando, cwd=self.carpeta,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.PIPE if self.entrada else subprocess.DEVNULL,
                 text=True, encoding="utf-8", errors="replace",
                 # Sin esto Python guarda lo que imprime en un búfer y el avance
                 # llegaría a pedazos grandes, no línea a línea.
@@ -1344,6 +1421,9 @@ class Consola(tk.Toplevel):
         self.after(80, self._tick)
 
     def _recibir(self, linea: str) -> None:
+        if linea.startswith("##CODIGO"):          # pide el código del autenticador: ni se muestra ni se anota
+            self._pedir_codigo(linea[len("##CODIGO"):])
+            return
         avance = parsear_progreso(linea)
         if avance:
             self.progreso = avance
@@ -1368,6 +1448,35 @@ class Consola(tk.Toplevel):
         if linea.strip():
             limpia = re.sub(r"^\s*\[[A-ZÁ-Ú]+\]\s*", "", linea.strip())
             self.resumen.configure(text=limpia[:90] or "Trabajando…")
+
+    def _pedir_codigo(self, datos: str) -> None:
+        """La herramienta espera el código del autenticador: se pregunta y se le pasa por su entrada."""
+        try:
+            pedido = json.loads(datos) if datos.strip() else {}
+        except ValueError:
+            pedido = {}
+        if not self.entrada:                     # no tiene por dónde recibirlo: su entrada está cerrada
+            return
+        self.resumen.configure(text="Esperando el código de tu autenticador…")
+        try:
+            self.deiconify()
+            self.lift()
+        except tk.TclError:
+            pass
+        VentanaCodigo(self, str(pedido.get("mensaje") or "Escribe el código de 6 dígitos de tu autenticador."),
+                      int(pedido.get("quedan") or 0), self._responder_codigo)
+
+    def _responder_codigo(self, codigo: str) -> None:
+        proceso = self.proceso
+        if proceso is None or proceso.stdin is None or proceso.poll() is not None:
+            return
+        try:
+            proceso.stdin.write(codigo + "\n")
+            proceso.stdin.flush()
+        except (OSError, ValueError):            # terminó o se cerró mientras se escribía el código
+            pass
+        if not self._cerrada:
+            self.resumen.configure(text="Firmando…" if codigo else "Terminando sin firmar lo que queda…")
 
     def _mostrar_resultado(self) -> None:
         """Pinta qué intenté, qué hice y qué no (solo si la herramienta informó ítems)."""

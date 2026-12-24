@@ -1111,6 +1111,69 @@ class VentanaBarra(unittest.TestCase):
         self.assertEqual(len(cartelitos), 1)
         c.destroy()
 
+    GUION_CODIGO = ("import sys, json\n"
+                    "for n in range(2):\n"
+                    "    print('##CODIGO ' + json.dumps({'mensaje': 'Escribe el código', 'quedan': 2 - n}), flush=True)\n"
+                    "    c = sys.stdin.readline().strip()\n"
+                    "    print('[OK] recibí %d dígitos' % len(c) if c else 'no siguió', flush=True)\n"
+                    "    if not c: break\n")
+
+    def _consola_con_codigo(self, entrada=True):
+        import tempfile
+        self.mod["EJECUCIONES"] = os.path.join(tempfile.mkdtemp(), "ultimas.json")
+        return self.mod["Consola"](self.barra, "Firmar", [sys.executable, "-c", self.GUION_CODIGO], entrada=entrada)
+
+    def _ventana_codigo(self, consola):
+        self._esperar(lambda: any(isinstance(w, self.mod["VentanaCodigo"]) for w in consola.winfo_children()))
+        return next((w for w in consola.winfo_children() if isinstance(w, self.mod["VentanaCodigo"])), None)
+
+    def test_firmar_pide_el_codigo_y_se_lo_pasa_sin_mostrarlo(self):
+        c = self._consola_con_codigo()
+        v = self._ventana_codigo(c)
+        self.assertIsNotNone(v, "apareció la ventana del código")
+        self.assertIn("Quedan 2 bloques", self._textos(v))
+        v.texto.set("12a3 456 7")                   # solo números, y 6 (también al pegar)
+        v.campo.event_generate("<KeyRelease>")
+        self.barra.update()
+        self.assertEqual(v.texto.get(), "123456")
+        v._aceptar()
+        v2 = self._ventana_codigo(c)               # pide el siguiente
+        self.assertIsNotNone(v2)
+        v2._no_seguir()                            # «No firmar más»
+        self._esperar(lambda: c.estado_actual != "proceso")
+        detalle = "\n".join(c.lineas)
+        self.assertIn("recibí 6 dígitos", detalle)
+        self.assertIn("no siguió", detalle)
+        self.assertNotIn("123456", detalle)
+        self.assertNotIn("##CODIGO", detalle)
+        c.destroy()
+
+    def test_cerrar_la_consola_cierra_la_ventana_del_codigo(self):
+        c = self._consola_con_codigo()
+        v = self._ventana_codigo(c)
+        self.assertIsNotNone(v)
+        c.destroy()                                # también detiene la herramienta
+        self.barra.update()
+        self.assertFalse(v.winfo_exists())
+
+    def test_sin_entrada_no_pide_codigo_y_no_se_queda_esperando(self):
+        c = self._consola_con_codigo(entrada=False)
+        self._esperar(lambda: c.estado_actual != "proceso")
+        self.assertFalse(any(isinstance(w, self.mod["VentanaCodigo"]) for w in c.winfo_children()))
+        self.assertIn("no siguió", "\n".join(c.lineas))
+        c.destroy()
+
+    def test_el_boton_firmar_pendientes_pide_codigo_y_lista_antes(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "herramienta", "herramientas.json"),
+                  encoding="utf-8-sig") as f:
+            boton = next(b for b in json.load(f) if b["nombre"] == "Firmar pendientes")
+        self.barra.update()
+        self.assertEqual((boton["tipo"], boton["vista_previa"]), ("periodos", "simular"))
+        self.assertTrue(boton["pide_codigo"])
+        self.assertTrue(boton["destino"].startswith("firmar --fechas {valor}"))
+        claves = {p["clave"] for p in self.mod["periodos_de_revision"]()}
+        self.assertLessEqual(set(boton["selector_marcar"]), claves)
+
     def test_lengueta_pulsa_y_luego_destella(self):
         import tempfile
         import time
